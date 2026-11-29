@@ -1,0 +1,28 @@
+pkgname=bookconvert
+pkgver=1.0.1
+pkgrel=1
+pkgdesc='Desktop PDF to EPUB batch converter'
+arch=('x86_64' 'aarch64')
+license=('MIT')
+options=('!debug' '!lto')
+depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'qt6-wayland' 'python' 'poppler' 'xdg-desktop-portal')
+optdepends=('uv: install the MinerU engine'
+            'python-pillow: image extraction for large PDFs'
+            'python-gobject: image extraction for large PDFs'
+            'python-cairo: image extraction for large PDFs'
+            'poppler-glib: image extraction for large PDFs'
+            'jbig2dec: embedded JBIG2 images')
+
+build() {
+    mkdir -p "$srcdir/build"
+    cd "$srcdir/build"
+    qmake6 "$startdir/../bookconvert.pro"
+    make
+}
+
+package() {
+    install -Dm755 "$srcdir/build/bookconvert" "$pkgdir/usr/bin/bookconvert"
+    install -Dm644 "$startdir/bookconvert.desktop" "$pkgdir/usr/share/applications/bookconvert.desktop"
+    install -Dm644 "$startdir/bookconvert.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/bookconvert.svg"
+    install -Dm644 "$startdir/../LICENSE" "$pkgdir/usr/share/licenses/bookconvert/LICENSE"
+}

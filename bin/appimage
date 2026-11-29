@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Build the x86_64 AppImage from locally installed Qt, Python and Poppler."""
+
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import struct
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+
+PROJECT = Path(__file__).resolve().parent.parent
+VERSION = "1.0.1"
+OUTPUT = PROJECT / "build" / f"PDF2EPUB-{VERSION}-x86_64.AppImage"
+HOST_LIBRARIES = {
+    "ld-linux-x86-64.so.2", "libc.so.6", "libm.so.6", "libmvec.so.1",
+    "libpthread.so.0", "libdl.so.2", "librt.so.1", "libresolv.so.2", "libutil.so.1", "libanl.so.1",
+    "libGL.so.1", "libEGL.so.1", "libGLX.so.0", "libOpenGL.so.0", "libGLdispatch.so.0",
+    "libdrm.so.2", "libgbm.so.1", "libvulkan.so.1",
+}
+INDIRECT_LIBRARIES = ("libpoppler-glib.so.8", "libcairo-gobject.so.2", "libgdk_pixbuf-2.0.so.0")
+QT_PLUGINS = {
+    "platforms": ("libqwayland.so", "libqwayland-egl.so", "libqxcb.so", "libqoffscreen.so"),
+    "imageformats": ("libqsvg.so", "libqjpeg.so"),
+    "iconengines": ("libqsvgicon.so",),
+    "wayland-shell-integration": ("libxdg-shell.so",),
+    "wayland-graphics-integration-client": ("libqt-plugin-wayland-egl.so",),
+    "xcbglintegrations": ("libqxcb-egl-integration.so", "libqxcb-glx-integration.so"),
+    "platforminputcontexts": ("libcomposeplatforminputcontextplugin.so", "libibusplatforminputcontextplugin.so",
+                              "libfcitx5platforminputcontextplugin.so"),
+}
+TYPELIBS = (
+    "Poppler-0.18", "GLib-2.0", "GObject-2.0", "Gio-2.0", "GdkPixbuf-2.0",
+    "cairo-1.0", "GModule-2.0", "GLibUnix-2.0", "GioUnix-2.0",
+)
+IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "*.qmltypes", "*.a", "*.h")
+
+
+def command(*args):
+    return subprocess.run(args, text=True, check=True, stdout=subprocess.PIPE).stdout.strip()
+
+
+def executable(name):
+    path = shutil.which(name)
+    if not path:
+        raise ValueError(f"Не найден {name}")
+    return Path(path)
+
+
+def copy(origin, target, origins):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(origin, target)
+    origins.append(origin.resolve())
+
+
+def read_runtime(path):
+    with path.open("rb") as file:
+        header = file.read(64)
+        if header[:6] != b"\x7fELF\x02\x01" or header[8:11] != b"AI\x02" or header[18:20] != b"\x3e\x00":
+            raise ValueError("Нужен загрузчик AppImage типа 2 для x86_64")
+        offset = struct.unpack_from("<Q", header, 40)[0]
+        entry_size, count, names_index = struct.unpack_from("<HHH", header, 58)
+        end = offset + entry_size * count
+        if entry_size != 64 or not 0 < names_index < count or not 64 < end < 16 * 1024**2:
+            raise ValueError("Некорректная таблица секций загрузчика AppImage")
+        file.seek(0)
+        source = file.read(end)
+        following = file.read(4)
+        if len(source) != end or following not in {b"", b"hsqs"}:
+            raise ValueError("После загрузчика ожидался образ SquashFS")
+
+    runtime = bytearray(source)
+    sections = [struct.unpack_from("<IIQQQQIIQQ", source, offset + index * 64) for index in range(count)]
+    names_offset, names_size = sections[names_index][4:6]
+    names = source[names_offset:names_offset + names_size]
+    for section in sections:
+        name = names[section[0]:].split(b"\0", 1)[0]
+        position, size = section[4:6]
+        if name in {b".digest_md5", b".upd_info", b".sha256_sig", b".sig_key"}:
+            if position + size > len(runtime):
+                raise ValueError("Некорректная секция метаданных AppImage")
+            runtime[position:position + size] = bytes(size)
+    return runtime, hashlib.sha256(source).hexdigest()
+
+
+def bundle_qt(prefix, origins):
+    plugins = Path(command("qmake6", "-query", "QT_INSTALL_PLUGINS"))
+    qml = Path(command("qmake6", "-query", "QT_INSTALL_QML"))
+    libraries = prefix / "lib" / "qt6"
+    for module in ("Qt", "QtQml", "QtQuick", "QtCore", "QML"):
+        src = qml / module
+        if src.is_dir():
+            shutil.copytree(src, libraries / "qml" / module, ignore=IGNORE)
+            origins.extend(path.resolve() for path in src.rglob("*.so"))
+    for group, names in QT_PLUGINS.items():
+        for name in names:
+            origin = plugins / group / name
+            if origin.is_file():
+                copy(origin, libraries / "plugins" / group / name, origins)
+    (prefix / "bin" / "qt.conf").write_text(
+        "[Paths]\nPrefix=..\nPlugins=lib/qt6/plugins\nQmlImports=lib/qt6/qml\n", encoding="utf-8"
+    )
+
+
+def bundle_python(prefix, origins):
+    version = f"{sys.version_info.major}.{sys.version_info.minor}"
+    standard = Path(sys.base_prefix) / "lib" / f"python{version}"
+    if not (standard / "os.py").is_file():
+        raise ValueError("Не найден путь к стандартной библиотеке Python")
+    target = prefix / "lib" / standard.name
+    copy(Path(sys.executable), prefix / "bin" / "python3", origins)
+    shutil.copytree(standard, target,
+                    ignore=shutil.ignore_patterns("site-packages", "__pycache__", "*.pyc", "test", "tests",
+                                                   "idlelib", "tkinter", "_tkinter*.so", "turtledemo", "ensurepip"))
+    origins.extend((standard / lib.relative_to(target)).resolve() for lib in (target / "lib-dynload").glob("*.so"))
+    for module in ("PIL", "gi", "cairo"):
+        source = standard / "site-packages" / module
+        if source.is_dir():
+            shutil.copytree(source, target / "site-packages" / module, ignore=IGNORE)
+            origins.extend(path.resolve() for path in source.rglob("*.so"))
+    for datatype in TYPELIBS:
+        source = standard.parent / "girepository-1.0" / (datatype + ".typelib")
+        if source.is_file():
+            copy(source, prefix / "lib" / "girepository-1.0" / source.name, origins)
+    for name in INDIRECT_LIBRARIES:
+        source = standard.parent / name
+        if source.is_file():
+            copy(source, prefix / "lib" / name, origins)
+
+
+def bundle_dependencies(prefix, origins):
+    paths = [prefix / "bin" / name for name in ("bookconvert", "python3", "pdfinfo", "pdftoppm", "pdftohtml", "pdfimages")]
+    if (prefix / "bin" / "jbig2dec").exists():
+        paths.append(prefix / "bin" / "jbig2dec")
+    paths.extend((prefix / "lib").rglob("*.so"))
+    paths.extend(prefix / "lib" / name for name in INDIRECT_LIBRARIES if (prefix / "lib" / name).exists())
+    environment = {key: value for key, value in os.environ.items() if key != "LD_LIBRARY_PATH"}
+    found = {}
+    for path in paths:
+        result = subprocess.run(["ldd", path], env=environment, capture_output=True, text=True, check=True)
+        if "not found" in result.stdout:
+            raise ValueError(f"Не найдены зависимости {path.name}\n{result.stdout}")
+        for name, filename in re.findall(r"^\s*(\S+) => (/.+?) \(", result.stdout, re.MULTILINE):
+            if name not in HOST_LIBRARIES and not name.startswith("libnss_"):
+                found[name] = Path(filename)
+    for name, source in sorted(found.items()):
+        target = prefix / "lib" / name
+        if not target.exists():
+            copy(source, target, origins)
+
+
+def glibc_requirement(prefix):
+    versions = set()
+    for path in prefix.rglob("*"):
+        if not path.is_file():
+            continue
+        with path.open("rb") as file:
+            if file.read(4) != b"\x7fELF":
+                continue
+        data = command("readelf", "--version-info", path)
+        versions.update(tuple(map(int, version.split("."))) for version in re.findall(r"Name: GLIBC_(\d+(?:\.\d+)+)", data))
+    return ".".join(map(str, max(versions))) if versions else "unknown"
+
+
+def bundle_notices(prefix, origins):
+    licenses = prefix / "share" / "licenses"
+    copy(PROJECT / "LICENSE", licenses / "pdf2epub" / "LICENSE", origins)
+    copy(PROJECT / "appimage" / "RUNTIME-LICENSE", licenses / "appimage-runtime" / "LICENSE", origins)
+    if shutil.which("pacman"):
+        result = subprocess.run(["pacman", "-Qoq", "--", *sorted(set(map(str, origins)))],
+                                capture_output=True, text=True)
+        for package in sorted(set(result.stdout.splitlines())):
+            path = Path("/usr/share/licenses") / package
+            if path.is_dir():
+                shutil.copytree(path, licenses / package, dirs_exist_ok=True)
+
+
+def stage(appdir, runtime_hash):
+    prefix = appdir / "usr"
+    origins = []
+    copy(PROJECT / "build" / "bookconvert", prefix / "bin" / "bookconvert", origins)
+    copy(PROJECT / "appimage" / "AppRun", appdir / "AppRun", origins)
+    for tool in ("pdfinfo", "pdftoppm", "pdftohtml", "pdfimages"):
+        copy(executable(tool), prefix / "bin" / tool, origins)
+    if shutil.which("jbig2dec"):
+        copy(executable("jbig2dec"), prefix / "bin" / "jbig2dec", origins)
+    icon = PROJECT / "pkgbuild" / "bookconvert.svg"
+    copy(icon, appdir / "bookconvert.svg", origins)
+    copy(icon, prefix / "share" / "icons" / "hicolor" / "scalable" / "apps" / icon.name, origins)
+    desktop = PROJECT / "pkgbuild" / "bookconvert.desktop"
+    copy(desktop, appdir / desktop.name, origins)
+    copy(desktop, prefix / "share" / "applications" / desktop.name, origins)
+    subprocess.run([executable("magick"), "-background", "none", icon, "PNG:" + str(appdir / ".DirIcon")], check=True)
+
+    bundle_qt(prefix, origins)
+    bundle_python(prefix, origins)
+    bundle_dependencies(prefix, origins)
+    bundle_notices(prefix, origins)
+    glibc = glibc_requirement(prefix)
+    docs = prefix / "share" / "doc" / "pdf2epub"
+    docs.mkdir(parents=True)
+    (docs / "AppImage.txt").write_text(
+        f"PDF2EPUB {VERSION} for x86_64 Linux\n"
+        f"Required glibc: {glibc}\n"
+        f"Qt: {command('qmake6', '-query', 'QT_VERSION')}\n"
+        f"Python: {platform.python_version()}\n"
+        f"AppImage runtime source: https://github.com/AppImage/type2-runtime\n"
+        f"Runtime SHA-256 before clearing source image metadata: {runtime_hash}\n",
+        encoding="utf-8",
+    )
+    return glibc
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runtime", type=Path, required=True, help="standalone type-2 runtime or an existing type-2 AppImage")
+    parser.add_argument("--mksquashfs", type=Path, help="path to mksquashfs")
+    parser.add_argument("-o", "--output", type=Path, default=OUTPUT)
+    args = parser.parse_args()
+    if platform.machine() != "x86_64":
+        raise ValueError("Эта сборка предназначена для x86_64")
+    runtime, runtime_hash = read_runtime(args.runtime)
+    squash = args.mksquashfs.resolve() if args.mksquashfs else executable("mksquashfs")
+    subprocess.run([PROJECT / "bin" / "build"], check=True)
+    output = args.output.resolve()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix="pdf2epub-appimage-") as temp:
+        work = Path(temp)
+        appdir = work / "PDF2EPUB.AppDir"
+        appdir.mkdir()
+        glibc = stage(appdir, runtime_hash)
+        payload = work / "payload.squashfs"
+        subprocess.run([squash, appdir, payload, "-noappend", "-all-root", "-no-xattrs",
+                        "-comp", "zstd", "-processors", "4"], check=True)
+        with TemporaryDirectory(dir=output.parent) as partial:
+            target = Path(partial) / output.name
+            with target.open("wb") as file, payload.open("rb") as image:
+                file.write(runtime)
+                shutil.copyfileobj(image, file)
+            target.chmod(0o755)
+            target.replace(output)
+    print(f"{output} (glibc {glibc}+)")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError, struct.error) as error:
+        print(error, file=sys.stderr)
+        sys.exit(1)

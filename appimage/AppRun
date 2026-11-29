@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+
+appdir=${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}
+export PATH="$appdir/usr/bin:$PATH"
+export LD_LIBRARY_PATH="$appdir/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export QT_PLUGIN_PATH="$appdir/usr/lib/qt6/plugins"
+export QML_IMPORT_PATH="$appdir/usr/lib/qt6/qml"
+export QT_QPA_PLATFORMTHEME=generic
+export GI_TYPELIB_PATH="$appdir/usr/lib/girepository-1.0${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}"
+export PYTHONNOUSERSITE=1
+unset PYTHONHOME PYTHONPATH
+
+if [ -z "${BOOKCONVERT_HOME:-}" ] && [ -n "${APPIMAGE:-}" ]; then
+    image_dir=$(dirname -- "$APPIMAGE")
+    for candidate in "$image_dir" "$image_dir/../.."; do
+        if [ -d "$candidate/PDF" ] && [ -d "$candidate/EPUB" ]; then
+            BOOKCONVERT_HOME=$(CDPATH= cd -- "$candidate" && pwd)
+            export BOOKCONVERT_HOME
+            break
+        fi
+    done
+fi
+
+exec "$appdir/usr/bin/bookconvert" "$@"

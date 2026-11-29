@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=PDF2EPUB
+Comment=Convert PDF books to EPUB
+Comment[ru]=Конвертация книг из PDF в EPUB
+Exec=bookconvert open %F
+Icon=bookconvert
+Terminal=false
+Categories=Office;
+MimeType=application/pdf;
+StartupNotify=true
