@@ -62,6 +62,10 @@ SPLIT_PYTHON_ASSIGNMENT = re.compile(r"^[A-Z_]{2,}\s+[A-Z][\w ]*\s*=")
 LATIN = re.compile(r"[A-Za-z]")
 PROSE_COMPONENT = re.compile(r"[A-Za-zА-Яа-яЁё�]+(?:[';][A-Za-zА-Яа-яЁё�]+)*")
 SPLIT_CAPTION_ZERO = re.compile(r"(\d+(?:[.,]\d+)+)\s+[ОO]\.(?=\s|<|$)")
+UPPER_WORD = re.compile(r"\b[A-ZА-ЯЁ]{3,8}\b")
+TECH_ABBREVIATIONS = frozenset({"HTML", "CSS", "HTTP", "HTTPS", "SQL", "URL", "URI", "XML", "UTF", "ASCII"})
+LATIN_IDENTIFIER = re.compile(r"\b[A-Za-z][A-Za-z0-9]{7,}\b")
+AMBIGUOUS_IDENTIFIER = str.maketrans("Il1", "\0\0\0")
 
 
 def coordinate(element, name):
@@ -70,13 +74,25 @@ def coordinate(element, name):
 
 def damaged_word(word):
     for component in PROSE_COMPONENT.findall(word):
-        if "�" in component and CYRILLIC.search(component):
+        if "�" in component and re.search(r"[A-Za-zА-Яа-яЁё]", component):
             return True
         if len(CYRILLIC.findall(component)) < 2:
             continue
         if "'" in component or ";" in component or 0 < len(LATIN.findall(component)) <= 2:
             return True
     return False
+
+
+def repair_compound(before, after):
+    """Keep the known abbreviation and reread the damaged Russian half."""
+    original = re.fullmatch(r"([A-Z]+)-([а-яё�]{3,})([^\w�]*)", before)
+    observed = re.fullmatch(r"([A-ZА-ЯЁ]+)[-‐‑]+([а-яё]{3,})([^\w�]*)", after)
+    if not original or not observed or original[1] not in TECH_ABBREVIATIONS or "�" not in original[2]:
+        return ""
+    if (SequenceMatcher(None, lookalike_key(original[1]), lookalike_key(observed[1])).ratio() < 0.70
+            or SequenceMatcher(None, lookalike_key(original[2]), lookalike_key(observed[2])).ratio() < 0.82):
+        return ""
+    return original[1] + "-" + observed[2] + original[3]
 
 
 def repair_words(original, recognized):
@@ -98,6 +114,9 @@ def repair_words(original, recognized):
             continue
         for i, j in zip(range(first, stop), range(other, end)):
             before, after = raw[i], corrected[j]
+            if len(raw) >= 5 and recognized[j][1] >= 20 and (compound := repair_compound(before, after)):
+                replacements.append((tokens[i].start(), tokens[i].end(), compound))
+                continue
             old_key, new_key = original_keys[i], recognized_keys[j]
             mixed_acronym = before.isupper() and CYRILLIC.search(before) and LATIN.search(before)
             short_word = (stop - first == 1 and re.fullmatch(r"�[а-яё]|[а-яё]�", before)
@@ -117,7 +136,17 @@ def repair_words(original, recognized):
 
 
 def text(element):
-    return "".join(element.itertext()).replace("\uf072", "▪").replace("\u00a0", " ")
+    value = "".join(element.itertext()).replace("\uf072", "▪").replace("\u00a0", " ")
+
+    def abbreviation(match):
+        word = match[0]
+        if LATIN.search(word) and CYRILLIC.search(word):
+            candidate = lookalike_key(word).upper()
+            if candidate in TECH_ABBREVIATIONS:
+                return candidate
+        return word
+
+    return UPPER_WORD.sub(abbreviation, value)
 
 
 @dataclass
@@ -185,6 +214,10 @@ class Row:
         markup = "".join(result)
         if CAPTION.match(self.plain):
             markup = SPLIT_CAPTION_ZERO.sub(r"\g<1>0.", markup, count=1)
+            markup = re.sub(r"\b(рис(?:унок)?|fig(?:ure)?)_(?=\s|<|\d)", r"\1.", markup, count=1,
+                            flags=re.IGNORECASE)
+            markup = re.sub(r"\b(главная\s+)станица(?=\s+сайта\b)", r"\1страница", markup,
+                            flags=re.IGNORECASE)
         return markup
 
     def code(self, left):
@@ -264,6 +297,21 @@ def bookmark_entries(bookmarks, level=0):
         yield from bookmark_entries(entry.children, level + 1)
 
 
+def repair_outline_identifiers(entries, pages):
+    for entry, _ in entries:
+        identifiers = LATIN_IDENTIFIER.findall(entry.label)
+        if not identifiers:
+            continue
+        known = Counter(word for row in pages[entry.page - 1] for word in LATIN_IDENTIFIER.findall(row.plain))
+        for word in identifiers:
+            if known[word] or not (LATIN.search(word) and sum(char.isupper() for char in word) >= 3):
+                continue
+            key = word.translate(AMBIGUOUS_IDENTIFIER)
+            matches = [candidate for candidate in known if candidate.translate(AMBIGUOUS_IDENTIFIER) == key]
+            if len(matches) == 1 and known[matches[0]] >= 2:
+                entry.label = re.sub(fr"\b{re.escape(word)}\b", matches[0], entry.label)
+
+
 def contents_key(label):
     if match := re.match(r"^(глава|часть|chapter|part)\s+([0-9ivxlcdm]+)\b", label, re.IGNORECASE):
         name, number = match.groups()
@@ -332,13 +380,14 @@ def repair_prose_rows(rows, page, picture, engine):
     width, height = coordinate(page, "width"), coordinate(page, "height")
     gray = picture.convert("L")
     sx, sy = gray.width / width, gray.height / height
-    strips = []
+    strips = defaultdict(list)
     for i, row in enumerate(rows):
         if row.monospace or CODE_LINE.match(row.plain) or CAPTION.match(row.plain) or LISTING.match(row.plain):
             continue
         for el in row.parts:
             value = text(el)
-            if row.is_code(el) or not any(damaged_word(word) for word in value.split()):
+            inline_code = row.is_code(el)
+            if (inline_code and "�" not in value) or not any(damaged_word(word) for word in value.split()):
                 continue
             left, top, right, bottom = element_box(el)
             if bottom - top > height * 0.08:
@@ -361,11 +410,12 @@ def repair_prose_rows(rows, page, picture, engine):
             crop = crop.resize((crop.width * magnification, crop.height * magnification))
             target = (((left - 2) * sx - x0) * magnification, (top * sy - y0) * magnification,
                       ((right + 2) * sx - x0) * magnification, (bottom * sy - y0) * magnification)
-            strips.append((el, crop, target))
+            strips["eng" if inline_code else None].append((el, crop, target))
 
     changed = {}
-    for first in range(0, len(strips), 24):
-        batch = strips[first:first + 24]
+    batches = ((language, strips[first:first + 24]) for language, strips in strips.items()
+               for first in range(0, len(strips), 24))
+    for language, batch in batches:
         canvas = Image.new("L", (max(crop.width for _, crop, _ in batch) + 32,
                                  sum(crop.height + 24 for _, crop, _ in batch) + 24), 255)
         regions = []
@@ -374,7 +424,7 @@ def repair_prose_rows(rows, page, picture, engine):
             canvas.paste(crop, (16, y))
             regions.append((el, (left + 16, top + y, right + 16, bottom + y)))
             y += crop.height + 24
-        result = recognize_crop(canvas, engine, 6)
+        result = recognize_crop(canvas, engine, 6, language) if language else recognize_crop(canvas, engine, 6)
         if result is None:
             continue
         recognized = defaultdict(list)
@@ -539,11 +589,18 @@ def compose_captioned_figures(source, index, page, rows, work, assets, native, p
                 round(row.right * sx), round(max(box[3] for box in boxes) * sy))
 
     bounds = [row_bounds(row) for row in captions]
+    grouped = set()
+    for row, bound in zip(captions, bounds):
+        if not re.search(r"\([аa]\b", row.plain, re.IGNORECASE):
+            continue
+        nearby = " ".join(r.plain for r in rows if row.top < r.top <= row.top + row.size * 1.65)
+        if re.search(r"\([бb]\b", row.plain + " " + nearby, re.IGNORECASE):
+            grouped.add(bound)
     prose = [row_bounds(row) for row in rows
              if row.right - row.left >= width * 0.60 and len(row.plain.split()) >= 7]
     regions = []
     images = []
-    for number, box in enumerate(captioned_picture_boxes(picture, bounds, prose), 1):
+    for number, box in enumerate(captioned_picture_boxes(picture, bounds, prose, grouped), 1):
         left, top, right, bottom = box
         regions.append((left / sx, top / sy, right / sx, bottom / sy))
         name = f"figure-{index}-{number}.jpg"
@@ -652,6 +709,76 @@ def stabilize_listing_number(label, reference, rows, box):
     return label[:number.start()] + ".".join(observed) + label[number.end():]
 
 
+def normalized_assignment(line):
+    line = line.translate(str.maketrans("‘’“”", "''\"\""))
+    if assignment := re.match(r"^([A-Z][A-Z_\d ]+)=(.*)$", line):
+        name = "_".join(assignment[1].split())
+        line = f"{name} = {assignment[2].strip()}"
+    if re.match(r"^[A-Z_\d]+ = [\w.]+\(", line) and line.endswith("}") and "{" not in line:
+        line = line[:-1] + ")"
+    return line
+
+
+def is_setting_assignment(node):
+    return (isinstance(node, ast.Assign) and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name) and node.targets[0].id.isupper())
+
+
+def line_with_underscores(gray, words):
+    """Keep an underscore only when a horizontal stroke joins the OCR words."""
+    assembled = [words[0][1]]
+    for (before, left_word), (after, right_word) in zip(words, words[1:]):
+        # Single-line OCR doubles the input size.
+        start, stop = before[2] // 2, after[0] // 2
+        bottom = max(before[3], after[3]) // 2
+        separator = " "
+        if (4 <= stop - start <= 38 and re.search(r"[\w/]$", left_word)
+                and re.match(r"\w", right_word)):
+            strip = gray.crop((start, max(0, bottom - 4), stop, min(gray.height, bottom + 3)))
+            pixels = strip.tobytes()
+            if any(sum(value < 118 for value in pixels[first:first + strip.width]) >= strip.width * 0.78
+                   for first in range(0, len(pixels), strip.width)):
+                separator = "_"
+        assembled.extend((separator, right_word))
+    return "".join(assembled)
+
+
+def reread_setting_lines(gray, engine):
+    """Separate rows of shaded code before testing their Python syntax."""
+    dark = gray.point([255 if shade < 85 else 0 for shade in range(256)])
+    data = dark.tobytes()
+    bands = []
+    for y in range(gray.height):
+        if data.count(255, y * gray.width, (y + 1) * gray.width) < 12:
+            continue
+        if bands and y - bands[-1][1] <= 6:
+            bands[-1][1] = y
+        else:
+            bands.append([y, y])
+    bands = [(top, bottom) for top, bottom in bands if bottom - top >= 9]
+    if not 2 <= len(bands) <= 8:
+        return []
+    recovered = []
+    for top, bottom in bands:
+        crop = gray.crop((0, max(0, top - 4), gray.width, min(gray.height, bottom + 6)))
+        for threshold in (90, 100, 130, 0):
+            image = crop.point([0 if shade < threshold else 255 for shade in range(256)]) if threshold else crop
+            words = listing_ocr(image, engine, 7, "eng")
+            if len(words) != 1:
+                continue
+            line = normalized_assignment(line_with_underscores(crop, words[0]))
+            try:
+                parsed = ast.parse(line)
+            except (SyntaxError, ValueError, RecursionError):
+                continue
+            if len(parsed.body) == 1 and is_setting_assignment(parsed.body[0]):
+                recovered.append(line)
+                break
+        else:
+            return []
+    return recovered
+
+
 def read_shaded_assignments(source, index, work, engine, bounds):
     from PIL import Image, ImageOps
 
@@ -675,20 +802,14 @@ def read_shaded_assignments(source, index, work, engine, bounds):
             words = listing_ocr(crop, engine, mode, "eng")
             lines = []
             for row in words:
-                line = " ".join(word for _, word in row).translate(str.maketrans("‘’“”", "''\"\""))
-                if assignment := re.match(r"^([A-Z][A-Z_\d ]+)=(.*)$", line):
-                    name = "_".join(assignment[1].split())
-                    line = f"{name} = {assignment[2].strip()}"
-                lines.append(line)
+                lines.append(normalized_assignment(" ".join(word for _, word in row)))
             try:
                 parsed = ast.parse("\n".join(lines))
             except (SyntaxError, ValueError, RecursionError):
                 continue
-            if parsed.body and all(isinstance(node, ast.Assign) and len(node.targets) == 1
-                                   and isinstance(node.targets[0], ast.Name) and node.targets[0].id.isupper()
-                                   for node in parsed.body):
+            if parsed.body and all(is_setting_assignment(node) for node in parsed.body):
                 return lines
-    return []
+    return reread_setting_lines(gray, engine)
 
 
 def python_syntax(code):
@@ -727,7 +848,7 @@ def reread_python(source, index, work, engine, bounds, original):
     return result if python_syntax("\n".join(result)) else original
 
 
-def compose_listings(source, index, page, picture, rows, image_boxes, figures, work, engine):
+def compose_listings(source, index, page, picture, rows, image_boxes, figures, work, engine, assets=None):
     width, height = coordinate(page, "width"), coordinate(page, "height")
     sx, sy = picture.width / width, picture.height / height
     gray = picture.convert("L")
@@ -783,6 +904,7 @@ def compose_listings(source, index, page, picture, rows, image_boxes, figures, w
         rows = filtered
     blocks = []
     consumed = set()
+    tall_bands = None
     for (left_edge, top, _, bottom), label in sorted(titles, key=lambda item: item[0][1]):
         blocks.append((top, f'<p class="listing-title"><em>{escape(label)}</em></p>'))
         python = re.search(r"\.py\b", label, re.IGNORECASE)
@@ -795,8 +917,8 @@ def compose_listings(source, index, page, picture, rows, image_boxes, figures, w
                 and 6 <= box[3] - max(bottom, box[1]) <= height * 0.09
                 and not any(contains(region, box) for region in figures))]
             for box in sorted(shaded, key=lambda item: item[1])[:2]:
-                bounds = (max(0, box[0] - 3), max(bottom + 1, box[1] - 1),
-                          min(width, box[2] + 12), min(height, box[3] + 1))
+                bounds = (max(0, box[0] - 3), max(bottom + 1, box[1] - 2),
+                          min(width, box[2] + 18), min(height, box[3] + 1))
                 highlighted = read_shaded_assignments(source, index, work, engine, bounds)
                 if highlighted:
                     regions.append(box)
@@ -804,6 +926,32 @@ def compose_listings(source, index, page, picture, rows, image_boxes, figures, w
                     consumed.update(i for i, row in enumerate(rows) if bottom < row.top <= code_top
                                     and all(overlap(box, element_box(el)) > area(element_box(el)) * 0.45
                                             for el in row.parts))
+                    break
+            if not highlighted and assets is not None:
+                if tall_bands is None:
+                    tall_bands = [(l / sx, t / sy, r / sx, b / sy) for l, t, r, b in
+                                  listing_bands(gray, minimum_depth=0.07, maximum_depth=0.21)]
+                # Some PDFs store a narrower block of highlighted comments as one raster.
+                damaged_blocks = [(l, bottom + 1, r, b) for l, t, r, b in image_boxes
+                                  if abs(l - left_edge) <= width * 0.04 and r - l >= width * 0.45
+                                  and 0 <= t - bottom <= height * 0.045 and height * 0.07 <= b - t <= height * 0.22
+                                  and any(t <= row.top <= b and row.monospace and row.plain.count("�") >= 2
+                                          for row in rows)]
+                for band in [*tall_bands, *damaged_blocks]:
+                    l, t, r, b = band
+                    if not (0 <= t - bottom <= height * 0.025 and any(
+                            row.monospace and t < row.top < b for row in rows)
+                            and not any(contains(region, band) for region in figures)):
+                        continue
+                    crop = tuple(round(v * (sx if i % 2 == 0 else sy)) for i, v in enumerate(band))
+                    image = BytesIO()
+                    picture.crop(crop).save(image, "JPEG", quality=91, optimize=True)
+                    name = f"code-{index}-{len(blocks)}.jpg"
+                    assets[name] = image.getvalue()
+                    blocks.append((t, f'<figure class="code-image"><img src="{name}" alt="{escape(label)}"/></figure>'))
+                    regions.append((l, top, r, b))
+                    consumed.update(i for i, row in enumerate(rows) if t <= row.top <= b and row.monospace)
+                    code_top = b
                     break
         code = []
         following = [(i, row) for i, row in enumerate(rows) if row.top > code_top and i not in consumed]
@@ -1140,6 +1288,7 @@ def convert(source, title, author, language, report=None, page_count=0, books=No
                 candidates.append((index, paths, width / height))
         outline = read_outline(root.find("outline"), len(pages))
         entries = list(bookmark_entries(outline))
+        repair_outline_identifiers(entries, clean_rows)
         vocabulary = {
             lookalike_key(word) for entry, _ in entries for word in re.findall(r"\b[A-Za-z]{3,}\b", entry.label)
         }
@@ -1240,7 +1389,7 @@ def convert(source, title, author, language, report=None, page_count=0, books=No
                 rows, images, regions = compose_captioned_figures(source, number, page, rows, work, assets, native, picture)
                 if picture is not None:
                     rows, listings, banners = compose_listings(
-                        source, number, page, picture, rows, boxes, regions, listing_work, listing_engine)
+                        source, number, page, picture, rows, boxes, regions, listing_work, listing_engine, assets)
                     images.extend(listings)
                     regions.extend(banners)
                 if native:

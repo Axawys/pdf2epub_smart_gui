@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 
 
 PROJECT = Path(__file__).resolve().parent.parent
-VERSION = "1.0.21"
+VERSION = "1.0.22"
 OUTPUT = PROJECT / "build" / f"PDF2EPUB-{VERSION}-x86_64.AppImage"
 HOST_LIBRARIES = {
     "ld-linux-x86-64.so.2", "libc.so.6", "libm.so.6", "libmvec.so.1",

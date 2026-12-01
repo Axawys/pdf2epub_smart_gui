@@ -4,6 +4,7 @@ import posixpath
 import re
 from collections import Counter
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from io import BytesIO
 from itertools import chain
 from pathlib import Path
@@ -189,6 +190,15 @@ def repaired_rows(tree):
             yield ContentsRow(element, element_text(title), element_text(page))
 
 
+def matching_numbered_heading(title, page, toc, numbers):
+    section = re.match(r"^\d+(?:\.\d+)+\.", title)
+    if not section or not page.isdecimal():
+        return []
+    return [(label, target) for entries in toc.values() for label, target in entries
+            if label.startswith(section[0] + " ") and numbers.get(target) == int(page)
+            and SequenceMatcher(None, normalized(title), normalized(label), autojunk=False).ratio() >= 0.88]
+
+
 def rewrite_row(row, path, toc, pages, numbers, offset):
     original_links = [el for el in row.element.iter(f"{{{XHTML}}}a") if el.get("href")]
     original_ids = [el.get("id") for el in row.element.iter() if el is not row.element and el.get("id")]
@@ -200,12 +210,16 @@ def rewrite_row(row, path, toc, pages, numbers, offset):
     matches = toc.get(normalized(row.title), [])
     if len(matches) > 1 and page.isdecimal():
         matches = [match for match in matches if numbers.get(match[1]) == int(page)]
+    if not matches and offset is not None:
+        matches = matching_numbered_heading(row.title, page, toc, numbers)
     title, destination = matches[0] if len(matches) == 1 else (row.title, None)
     if not link:
         if destination is None and (offset is not None or not page.isdecimal()):
             destination = pages.get(page)
         if destination:
             link = relative_href(path, destination)
+    elif destination and pages.get(page) == target_from_href(path, link):
+        link = relative_href(path, destination)
 
     entry = row.element
     entry.text = None

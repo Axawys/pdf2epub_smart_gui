@@ -3,7 +3,7 @@
 import re
 
 
-CAPTION = re.compile(r"^(?:рис(?:унок)?\.?|fig(?:ure)?\.?)\s*\d+(?:[.,]\d+)*[.:\s]", re.IGNORECASE)
+CAPTION = re.compile(r"^(?:рис(?:унок)?[._]?|fig(?:ure)?[._]?)\s*\d+(?:[.,]\d+)*[.:\s]", re.IGNORECASE)
 LISTING = re.compile(r"^(?:листинг|listing)\s+\d+(?:[.,]\s*\d+)*(?=[.:\s]|$)", re.IGNORECASE)
 INK_RUN = re.compile(rb"\xff+")
 PROSE_WORD = re.compile(r"[^\W\d_]{2,}")
@@ -22,7 +22,7 @@ def contains(region, line):
     return area(line) > 0 and overlap(region, line) >= area(line) * 0.75
 
 
-def listing_bands(gray):
+def listing_bands(gray, minimum_depth=0.011, maximum_depth=0.052):
     """Find shallow shaded bands spanning the print area on a scanned page."""
     width, height = gray.size
     left = round(width * 0.09)
@@ -38,7 +38,7 @@ def listing_bands(gray):
         else:
             bands.append([y, y])
     return [(left, top, width - left, bottom + 1) for top, bottom in bands
-            if height * 0.011 <= bottom - top + 1 <= height * 0.052]
+            if height * minimum_depth <= bottom - top + 1 <= height * maximum_depth]
 
 
 def picture_bands(gray, threshold, tolerance):
@@ -87,7 +87,7 @@ def picture_beside_caption(gray, caption, floor, prose):
     return None
 
 
-def captioned_picture_boxes(image, captions, prose=()):
+def captioned_picture_boxes(image, captions, prose=(), grouped=()):
     """Find continuous visual areas above or beside figure captions."""
     width, height = image.size
     gray = image.convert("L")
@@ -148,6 +148,11 @@ def captioned_picture_boxes(image, captions, prose=()):
         if candidate is not None:
             left, top, right, bottom = candidate
             limit = cap_top if bottom <= cap_top else height
+            aligned_above = [box for box in reversed(bands)
+                             if floor <= box[1] < box[3] <= top and top - box[3] <= height * 0.045
+                             and abs(box[0] - left) <= width * 0.025 and abs(box[2] - right) <= width * 0.025]
+            if limit == cap_top and aligned_above and frames is None:
+                frames = framed_boxes(image)
             if limit == cap_top and frames:
                 # Aligned outlines can share a side, even when a light strip crosses the figure.
                 for x0, y0, x1, y1 in sorted(frames, key=lambda box: box[1], reverse=True):
@@ -168,6 +173,13 @@ def captioned_picture_boxes(image, captions, prose=()):
                             and not any(contains(box, line) for line in prose)):
                         left, top, right, bottom = min(left, x0), y0, max(right, x1), y1
                         break
+                if caption in grouped:
+                    for x0, y0, x1, y1 in reversed(bands):
+                        if (floor <= y0 < y1 <= top and top - y1 <= height * 0.052
+                                and bottom - y0 <= height * 0.87
+                                and abs(x0 - left) <= width * 0.025 and abs(x1 - right) <= width * 0.025):
+                            left, top, right = min(left, x0), y0, max(right, x1)
+                    bottom = cap_top
             boxes.append((max(0, left - pad), max(floor, top - pad),
                           min(width, right + pad), min(limit, bottom + pad)))
             floor = max(cap_bottom, bottom)

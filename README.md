@@ -25,8 +25,8 @@ Poppler извлекает текстовый слой PDF. Для сканов 
 [Скачать AppImage из релизов](../../releases/latest). Сборка предназначена для Linux x86_64 с glibc 2.44 или новее. Qt, Python и Poppler уже включены в файл.
 
 ```bash
-chmod +x PDF2EPUB-1.0.21-x86_64.AppImage
-./PDF2EPUB-1.0.21-x86_64.AppImage
+chmod +x PDF2EPUB-1.0.22-x86_64.AppImage
+./PDF2EPUB-1.0.22-x86_64.AppImage
 ```
 
 ## Сборка из исходников
@@ -39,7 +39,7 @@ chmod +x PDF2EPUB-1.0.21-x86_64.AppImage
 
 ## AppImage
 
-Сборка для Linux x86_64 создаётся командой `./bin/appimage --runtime /путь/к/runtime-x86_64`. Нужны `mksquashfs` с Zstandard и ImageMagick. В качестве загрузчика можно указать существующий AppImage типа 2. Переносится только загрузчик, его подпись и данные обновления очищаются. Результат появится в `build/PDF2EPUB-1.0.21-x86_64.AppImage`.
+Сборка для Linux x86_64 создаётся командой `./bin/appimage --runtime /путь/к/runtime-x86_64`. Нужны `mksquashfs` с Zstandard и ImageMagick. В качестве загрузчика можно указать существующий AppImage типа 2. Переносится только загрузчик, его подпись и данные обновления очищаются. Результат появится в `build/PDF2EPUB-1.0.22-x86_64.AppImage`.
 
 В AppImage входят Qt, Python и утилиты Poppler. Если на машине сборки доступен Tesseract, он включается вместе с найденными моделями OCR. Требуемая версия glibc записывается в `usr/share/doc/pdf2epub/AppImage.txt`. Для запуска на машине без FUSE можно задать `APPIMAGE_EXTRACT_AND_RUN=1`.
 
