@@ -50,7 +50,7 @@ int main(int argc, char **argv)
     QGuiApplication app(argc, argv);
     app.setApplicationName("bookconvert");
     app.setApplicationDisplayName("PDF2EPUB");
-    app.setApplicationVersion("1.0.1");
+    app.setApplicationVersion("1.0.21");
     app.setDesktopFileName("bookconvert");
     app.setWindowIcon(QIcon(":/bookconvert.svg"));
     QQuickStyle::setStyle("Material");

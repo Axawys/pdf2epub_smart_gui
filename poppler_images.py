@@ -2,10 +2,72 @@
 
 from collections import defaultdict
 from io import BytesIO
+from math import ceil
 from pathlib import Path
 import re
 import shutil
 import subprocess
+
+from scan_layout import contains
+
+IMAGE_BUDGET = 8_800_000
+
+
+def optimized_image(name, payload, edge, quality, image_module):
+    try:
+        with image_module.open(BytesIO(payload)) as source:
+            source.load()
+            picture = source.copy()
+            picture.thumbnail((edge, edge), image_module.Resampling.LANCZOS)
+            alpha = picture.convert("RGBA").getchannel("A") if "A" in picture.getbands() or "transparency" in source.info else None
+            if alpha is not None and alpha.getextrema()[0] == 255:
+                alpha = None
+            if alpha is None:
+                picture = picture.convert("L" if picture.mode in {"1", "L"} else "RGB")
+                buffer = BytesIO()
+                picture.save(buffer, format="JPEG", quality=quality, optimize=True)
+                candidates = [(name, payload), (str(Path(name).with_suffix(".jpg")), buffer.getvalue())]
+            else:
+                picture = picture.convert("RGBA")
+                candidates = [(name, payload)]
+            if source.format == "PNG" or picture.mode != "RGB":
+                buffer = BytesIO()
+                picture.quantize(colors=128, dither=image_module.Dither.NONE).save(buffer, format="PNG", optimize=True)
+                candidates.append((str(Path(name).with_suffix(".png")), buffer.getvalue()))
+            return min(candidates, key=lambda pair: len(pair[1]))
+    except (OSError, ValueError):
+        return name, payload
+
+
+def compact_images(assets, report=None):
+    """Deduplicate images and reduce large collections within reading-size limits."""
+    unique = {}
+    aliases = {}
+    for name, payload in assets.items():
+        aliases[name] = unique.setdefault(payload, name)
+    originals = {name: payload for payload, name in unique.items()}
+    if sum(map(len, originals.values())) <= IMAGE_BUDGET:
+        return originals, aliases
+    try:
+        from PIL import Image
+    except ImportError:
+        return originals, aliases
+    profiles = [(1000, 75), (820, 68), (680, 64)]
+    if report:
+        report("optimize")
+    for edge, quality in profiles:
+        compressed = {}
+        renamed = {}
+        for name, payload in originals.items():
+            if name == "cover.jpg" or name.startswith("title-page-"):
+                target, data = name, payload
+            else:
+                target, data = optimized_image(name, payload, edge, quality, Image)
+            compressed[target] = data
+            renamed[name] = target
+        if sum(map(len, compressed.values())) <= IMAGE_BUDGET:
+            break
+    return compressed, {name: renamed[base] for name, base in aliases.items()}
 
 
 class NativeImages:
@@ -46,6 +108,21 @@ class NativeImages:
         for files in self.files.values():
             files.sort(key=lambda file: int(file.stem.rsplit("-", 1)[1]))
 
+    def image_boxes(self, number):
+        page = self.document.get_page(number - 1)
+        return [(area.x1, area.y1, area.x2, area.y2)
+                for item in page.get_image_mapping() if (area := item.area)]
+
+    def has_full_page_image(self, number):
+        page = self.document.get_page(number - 1)
+        width, height = page.get_size()
+        for left, top, right, bottom in self.image_boxes(number):
+            covered_width = min(width, right) - max(0, left)
+            covered_height = min(height, bottom) - max(0, top)
+            if covered_width >= width * 0.9 and covered_height >= height * 0.9:
+                return True
+        return False
+
     def raw_payload(self, path, large_image):
         if path.suffix in {".jpg", ".png"}:
             return path.suffix, path.read_bytes()
@@ -68,7 +145,28 @@ class NativeImages:
                 return ".jpg", output.getvalue()
         return None
 
-    def page_figures(self, number, width, height, has_text, assets):
+    def render_picture(self, number):
+        import cairo
+
+        page = self.document.get_page(number - 1)
+        width, height = page.get_size()
+        scale = 2
+        surface = cairo.ImageSurface(cairo.FORMAT_RGB24, ceil(width * scale), ceil(height * scale))
+        context = cairo.Context(surface)
+        context.set_source_rgb(1, 1, 1)
+        context.paint()
+        context.scale(scale, scale)
+        buffer = BytesIO()
+        try:
+            page.render(context)
+            surface.write_to_png(buffer)
+        except cairo.Error:
+            return None
+        buffer.seek(0)
+        with self.image.open(buffer) as image:
+            return image.convert("RGB")
+
+    def page_figures(self, number, width, height, has_text, assets, excluded=()):
         native_page = self.document.get_page(number - 1)
         same_page = self.files.get(number, [])
         if not same_page:
@@ -85,7 +183,9 @@ class NativeImages:
             if min(item_width, item_height) < 4:
                 continue
             large_image = item_width * item_height > width * height * 0.8
-            if large_image and has_text:
+            top = area.y1 + height - crop.y2
+            box = (area.x1, top, area.x2, top + item_height)
+            if (large_image and (has_text or excluded)) or any(contains(region, box) for region in excluded):
                 continue
             path = same_page[index] if matched else None
             if path is None and large_image:
@@ -107,6 +207,5 @@ class NativeImages:
             name = f"image-{number}-{index + 1}{extension}"
             assets[name] = data
             image_width = min(100, max(10, round(item_width / width * 130)))
-            top = area.y1 + height - crop.y2
             output.append((top, f'<figure><img src="{name}" alt="" style="width: {image_width}%"/></figure>'))
         return output

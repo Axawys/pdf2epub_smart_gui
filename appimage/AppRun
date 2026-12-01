@@ -9,6 +9,7 @@ export QML_IMPORT_PATH="$appdir/usr/lib/qt6/qml"
 export QT_QPA_PLATFORMTHEME=generic
 export GI_TYPELIB_PATH="$appdir/usr/lib/girepository-1.0${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}"
 export PYTHONNOUSERSITE=1
+export PDF2EPUB_BUNDLED_TESSDATA="$appdir/usr/share/tessdata"
 unset PYTHONHOME PYTHONPATH
 
 if [ -z "${BOOKCONVERT_HOME:-}" ] && [ -n "${APPIMAGE:-}" ]; then

@@ -32,7 +32,7 @@ ApplicationWindow {
 
     function startConversion() {
         if (editable && backend.count > 0)
-            backend.convert(engineBox.currentIndex === 0 ? "poppler" : "mineru", overwrite.checked)
+            backend.convert(overwrite.checked)
     }
 
     function statusLabel(status) {
@@ -47,13 +47,14 @@ ApplicationWindow {
 
     function stageLabel(stage) {
         switch (stage) {
-        case "setup": return qsTr("Preparing MinerU")
         case "start": return qsTr("Preparing file")
         case "extract": return qsTr("Reading PDF pages")
         case "images": return qsTr("Extracting images")
+        case "ocr-model": return qsTr("Downloading the Russian OCR model")
+        case "ocr": return qsTr("Recognizing scanned pages")
+        case "optimize": return qsTr("Compressing illustrations")
         case "assemble": return qsTr("Assembling pages")
         case "package": return qsTr("Packaging EPUB")
-        case "mineru": return qsTr("Processing PDF with MinerU")
         case "toc": return qsTr("Checking the table of contents")
         case "write": return qsTr("Saving EPUB")
         case "stopping": return qsTr("Stopping")
@@ -136,19 +137,11 @@ ApplicationWindow {
                 Layout.preferredWidth: 42
                 Layout.preferredHeight: 42
             }
-            ColumnLayout {
-                spacing: 0
-                Label {
-                    text: "PDF2EPUB"
-                    color: window.foreground
-                    font.pixelSize: 24
-                    font.weight: Font.DemiBold
-                }
-                Label {
-                    text: "PDF → EPUB"
-                    color: window.secondary
-                    font.pixelSize: 13
-                }
+            Label {
+                text: "PDF2EPUB"
+                color: window.foreground
+                font.pixelSize: 24
+                font.weight: Font.DemiBold
             }
             Item { Layout.fillWidth: true }
             ToolButton {
@@ -399,29 +392,35 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     spacing: 7
                                     Label {
+                                        objectName: "destinationPath"
                                         Layout.fillWidth: true
-                                        text: backend.outputDirectory
+                                        text: backend.displayOutputDirectory
                                         color: window.foreground
                                         elide: Text.ElideMiddle
                                         font.pixelSize: 13
                                         HoverHandler { id: pathHover }
                                         ToolTip.visible: pathHover.hovered
-                                        ToolTip.text: backend.outputDirectory
+                                        ToolTip.text: backend.displayOutputDirectory
                                     }
                                     Button {
+                                        id: chooseOutputButton
                                         objectName: "chooseOutputButton"
+                                        Layout.preferredHeight: 34
+                                        leftPadding: 12
+                                        rightPadding: 12
+                                        topInset: 0
+                                        bottomInset: 0
+                                        leftInset: 0
+                                        rightInset: 0
                                         text: qsTr("Change")
                                         enabled: window.editable
+                                        background: Rectangle {
+                                            color: chooseOutputButton.down ? "#3d444c" :
+                                                   chooseOutputButton.hovered ? "#343a42" : "#2a3037"
+                                            border.color: chooseOutputButton.visualFocus ? theme.accent : "#4a515a"
+                                        }
                                         onClicked: backend.chooseOutput()
                                     }
-                                }
-                                Label { text: qsTr("Engine"); color: window.secondary; font.pixelSize: 13 }
-                                ComboBox {
-                                    id: engineBox
-                                    objectName: "engineBox"
-                                    Layout.fillWidth: true
-                                    enabled: window.editable
-                                    model: [qsTr("Poppler · local"), qsTr("MinerU · OCR")]
                                 }
                                 CheckBox {
                                     id: overwrite
@@ -531,7 +530,14 @@ ApplicationWindow {
                                 id: convertButton
                                 objectName: "convertButton"
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: window.compact ? 40 : 48
+                                Layout.maximumWidth: 220
+                                Layout.preferredHeight: window.compact ? 42 : 46
+                                Layout.alignment: window.compact && window.width >= 430 ?
+                                                  Qt.AlignTrailing | Qt.AlignVCenter : Qt.AlignHCenter
+                                topInset: 0
+                                bottomInset: 0
+                                leftInset: 0
+                                rightInset: 0
                                 text: backend.running ? qsTr("Stop") : qsTr("Convert")
                                 enabled: backend.running ? backend.stage !== "stopping" : window.editable && backend.count > 0
                                 font.weight: Font.DemiBold

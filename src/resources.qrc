@@ -9,5 +9,7 @@
     <file alias="epub_toc.py">../epub_toc.py</file>
     <file alias="poppler_epub.py">../poppler_epub.py</file>
     <file alias="poppler_images.py">../poppler_images.py</file>
+    <file alias="scan_ocr.py">../scan_ocr.py</file>
+    <file alias="scan_layout.py">../scan_layout.py</file>
   </qresource>
 </RCC>

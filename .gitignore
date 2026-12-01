@@ -3,3 +3,4 @@
 /pkgbuild/src/
 /pkgbuild/*.pkg.tar*
 __pycache__/
+/.ocr/

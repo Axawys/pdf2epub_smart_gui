@@ -13,6 +13,7 @@ class Backend final : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY queueChanged)
     Q_PROPERTY(QString outputDirectory READ outputDirectory NOTIFY outputDirectoryChanged)
+    Q_PROPERTY(QString displayOutputDirectory READ displayOutputDirectory NOTIFY outputDirectoryChanged)
     Q_PROPERTY(bool running READ running NOTIFY activityChanged)
     Q_PROPERTY(bool picking READ picking NOTIFY activityChanged)
     Q_PROPERTY(int completed READ completed NOTIFY progressChanged)
@@ -37,6 +38,7 @@ public:
 
     int count() const { return m_files.size(); }
     QString outputDirectory() const { return m_output; }
+    QString displayOutputDirectory() const;
     bool running() const { return m_running; }
     bool picking() const { return m_picking; }
     int completed() const { return succeeded() + skipped() + failed(); }
@@ -56,7 +58,7 @@ public:
     Q_INVOKABLE void addUrls(const QList<QUrl> &urls);
     Q_INVOKABLE void remove(int row);
     Q_INVOKABLE void clear();
-    Q_INVOKABLE void convert(const QString &engine, bool overwrite);
+    Q_INVOKABLE void convert(bool overwrite);
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void openOutput() const;
 

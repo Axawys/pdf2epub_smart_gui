@@ -110,7 +110,8 @@ void BookConvertTests::interactiveBatch()
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     QVERIFY(window);
     QVERIFY(QTest::qWaitForWindowExposed(window));
-    const QStringList controls{"chooseFilesButton", "queueList", "chooseOutputButton", "engineBox",
+    QVERIFY(!window->findChild<QQuickItem *>("engineBox"));
+    const QStringList controls{"chooseFilesButton", "queueList", "chooseOutputButton",
                                "overwriteExisting", "batchProgress", "openFolderButton", "convertButton"};
     auto *scroller = window->findChild<QQuickItem *>("contentScroll");
     QVERIFY(scroller);
@@ -119,9 +120,30 @@ void BookConvertTests::interactiveBatch()
     QCOMPARE(window->width(), 600);
     QVERIFY(scroller->property("contentHeight").toReal() <= scroller->height() + 1);
     verifyVisible(window, controls);
+    auto *convertButton = window->findChild<QQuickItem *>("convertButton");
+    auto *pathLabel = window->findChild<QQuickItem *>("destinationPath");
+    QVERIFY(convertButton && pathLabel);
+    QVERIFY(convertButton->width() <= 220);
+    QVERIFY(convertButton->height() >= 42);
 
     click(window, "chooseFilesButton");
     QCOMPARE(backend.count(), 1);
+    const auto outputFolder = picker.folders;
+    picker.folders = {QUrl::fromLocalFile(QDir::homePath())};
+    click(window, "chooseOutputButton");
+    QCOMPARE(backend.outputDirectory(), QDir::homePath());
+    QCOMPARE(pathLabel->property("text").toString(), QString("~/"));
+
+    const auto applicationPath = QCoreApplication::applicationDirPath();
+    const auto relative = QDir::home().relativeFilePath(applicationPath);
+    if (relative != "." && relative != ".." && !relative.startsWith("../") && !QDir::isAbsolutePath(relative)) {
+        picker.folders = {QUrl::fromLocalFile(applicationPath)};
+        click(window, "chooseOutputButton");
+        QCOMPARE(backend.outputDirectory(), applicationPath);
+        QCOMPARE(pathLabel->property("text").toString(), "~/" + relative);
+    }
+
+    picker.folders = outputFolder;
     click(window, "chooseOutputButton");
     QCOMPARE(backend.outputDirectory(), directory.filePath("Экспорт"));
 
@@ -173,6 +195,8 @@ void BookConvertTests::interactiveBatch()
     window->resize(930, 644);
     QTest::qWait(120);
     verifyVisible(window, controls);
+    QVERIFY(convertButton->width() <= 220);
+    QVERIFY(convertButton->height() >= 46);
     if (!screenshot.isEmpty())
         QVERIFY(window->grabWindow().save(screenshot));
 
@@ -180,7 +204,7 @@ void BookConvertTests::interactiveBatch()
     QTRY_VERIFY_WITH_TIMEOUT(!backend.running(), 10000);
     QCOMPARE(backend.skipped(), 2);
 
-    backend.convert("poppler", true);
+    backend.convert(true);
     backend.cancel();
     QTRY_VERIFY_WITH_TIMEOUT(!backend.running(), 10000);
     QCOMPARE(backend.outcome(), QString("cancelled"));

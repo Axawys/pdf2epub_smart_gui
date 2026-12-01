@@ -107,6 +107,15 @@ QHash<int, QByteArray> Backend::roleNames() const
     return {{NameRole, "fileName"}, {PathRole, "filePath"}, {StatusRole, "fileStatus"}, {DetailRole, "fileDetail"}};
 }
 
+QString Backend::displayOutputDirectory() const
+{
+    const auto home = QDir::homePath();
+    if (m_output == home)
+        return "~/";
+    const auto prefix = home.endsWith('/') ? home : home + '/';
+    return m_output.startsWith(prefix) ? "~/" + m_output.mid(prefix.size()) : m_output;
+}
+
 bool Backend::pending() const
 {
     return std::any_of(m_files.cbegin(), m_files.cend(), [](const File &file) {
@@ -193,14 +202,10 @@ void Backend::clear()
     emit progressChanged();
 }
 
-void Backend::convert(const QString &engine, bool overwrite)
+void Backend::convert(bool overwrite)
 {
     if (m_running || m_picking || m_files.isEmpty())
         return;
-    if (engine != "poppler" && engine != "mineru") {
-        reportProblem(tr("Choose a conversion engine."));
-        return;
-    }
     const QFileInfo output(m_output);
     if (!output.isDir() || !output.isWritable()) {
         reportProblem(tr("Choose a writable export folder."));
@@ -216,7 +221,7 @@ void Backend::convert(const QString &engine, bool overwrite)
     m_buffer.clear();
     m_errors.clear();
     m_cancelled = false;
-    QStringList arguments{"-B", m_worker, "--json", "--engine", engine, "--output-dir", m_output};
+    QStringList arguments{"-B", m_worker, "--json", "--output-dir", m_output};
     if (overwrite)
         arguments.append("--overwrite");
     arguments.append("--");

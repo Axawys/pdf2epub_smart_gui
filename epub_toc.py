@@ -5,6 +5,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 from io import BytesIO
+from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import quote, unquote, urlsplit
@@ -18,7 +19,11 @@ EPUB_TYPE = f"{{{EPUB}}}type"
 ET.register_namespace("", XHTML)
 ET.register_namespace("epub", EPUB)
 
-LEADER = re.compile(r"\s*(?:[.․·…]\s*){6,}(\d+|[ivxlcdm]+)$", re.IGNORECASE)
+LEADER = re.compile(
+    r"\s*(?:[.․·…]\s*){6,}(?:[,:;][.․·…,:;\s]*)?"
+    r"((?=[0-9OО.,:;\s]*\d)[0-9OО](?:[.,:;\s]*[0-9OО])*|[ivxlcdm]+)[.,:;\s]*$",
+    re.IGNORECASE,
+)
 CONTENTS = {"оглавление", "содержание", "краткоеоглавление", "подробноеоглавление",
             "краткоесодержание", "подробноесодержание", "содержаниекниги",
             "contents", "tableofcontents", "briefcontents", "contentsataglance", "toc"}
@@ -45,6 +50,12 @@ def local_name(element):
 
 def element_text(element):
     return "".join(element.itertext()).strip()
+
+
+def page_label(text):
+    if any(char.isdecimal() for char in text):
+        return "".join(text.split()).translate(str.maketrans("OoОо", "0000"))
+    return text
 
 
 def target_from_href(path, href):
@@ -99,7 +110,9 @@ def find_rows(tree, is_contents, continuation):
         if match and (active or continuation):
             title = text[:match.start()].strip()
             if title:
-                rows.append(ContentsRow(el, title, match.group(1)))
+                # The OCR layer may turn a leader dot into punctuation next to the page number.
+                number = match.group(1).translate(str.maketrans("", "", ".,:;"))
+                rows.append(ContentsRow(el, title, page_label(number)))
     if not active and (not continuation or len(rows) < 4 or len(rows) / max(1, text_count) < 0.75):
         return [], False
     return rows, bool(rows) and not ended
@@ -109,8 +122,13 @@ def navigation_index(path, tree, documents):
     toc = {}
     pages = {}
     contents_documents = set()
+    printed_offset = None
     for nav in tree.iter(f"{{{XHTML}}}nav"):
         nav_type = nav.attrib.get(EPUB_TYPE, "").split()
+        if "page-list" in nav_type:
+            value = nav.get("data-printed-page-offset", "")
+            if re.fullmatch(r"-?[0-9]{1,3}", value):
+                printed_offset = int(value)
         for link in nav.iter(f"{{{XHTML}}}a"):
             target = target_from_href(path, link.get("href", ""))
             if not target or target[0] not in documents:
@@ -126,7 +144,7 @@ def navigation_index(path, tree, documents):
                 toc.setdefault(name, []).append((label, target))
                 if name in CONTENTS:
                     contents_documents.add(target[0])
-    return toc, pages, contents_documents
+    return toc, pages, contents_documents, printed_offset
 
 
 def page_numbers_by_target(documents, pages):
@@ -159,6 +177,16 @@ def consistent_offset(rows, toc, numbers):
         if count >= 3 and count >= 0.8 * votes.total():
             return offset
     return None
+
+
+def repaired_rows(tree):
+    for element in tree.iter():
+        if "toc-entry" not in element.get("class", "").split():
+            continue
+        title = element.find('./{*}span[@class="toc-title"]')
+        page = element.find('./{*}span[@class="toc-page"]')
+        if title is not None and page is not None:
+            yield ContentsRow(element, element_text(title), element_text(page))
 
 
 def rewrite_row(row, path, toc, pages, numbers, offset):
@@ -200,7 +228,7 @@ def rewrite_row(row, path, toc, pages, numbers, offset):
     ET.SubElement(entry, f"{{{XHTML}}}span", {"class": "toc-page"}).text = row.page
 
 
-def repaired_epub(data):
+def repaired_epub(data, *, printed_page_offset=None):
     """Return the EPUB and the number of repaired rows, preserving all other members."""
     with ZipFile(BytesIO(data)) as archive:
         container = ET.fromstring(archive.read("META-INF/container.xml"))
@@ -224,7 +252,7 @@ def repaired_epub(data):
             documents[path] = tree, identifiers
             if "nav" in item.get("properties", "").split():
                 nav = path, tree
-        toc, pages, contents_documents = navigation_index(*nav, documents) if nav else ({}, {}, set())
+        toc, pages, contents_documents, stored_offset = navigation_index(*nav, documents) if nav else ({}, {}, set(), None)
         all_rows = {}
         continuation = False
         for ref in package.findall("./{*}spine/{*}itemref"):
@@ -242,7 +270,10 @@ def repaired_epub(data):
         if not count:
             return data, 0
         numbers = page_numbers_by_target(documents, pages)
-        offset = consistent_offset((row for rows in all_rows.values() for row in rows), toc, numbers)
+        offset = printed_page_offset if printed_page_offset is not None else stored_offset
+        if offset is None:
+            earlier = (row for tree, _ in documents.values() for row in repaired_rows(tree))
+            offset = consistent_offset(chain(chain.from_iterable(all_rows.values()), earlier), toc, numbers)
         replacements = {}
         for path, rows in all_rows.items():
             tree = documents[path][0]

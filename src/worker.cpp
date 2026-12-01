@@ -36,7 +36,8 @@ QString extractWorker(const QTemporaryDir &temporary)
 {
     if (!temporary.isValid())
         return {};
-    for (const auto &name : {"pdf_to_epub.py", "epub_toc.py", "poppler_epub.py", "poppler_images.py"}) {
+    for (const auto &name : {"pdf_to_epub.py", "epub_toc.py", "poppler_epub.py", "poppler_images.py",
+                             "scan_ocr.py", "scan_layout.py"}) {
         if (!QFile::copy(QString(":/worker/") + name, temporary.filePath(name)))
             return {};
     }

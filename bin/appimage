@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 
 
 PROJECT = Path(__file__).resolve().parent.parent
-VERSION = "1.0.1"
+VERSION = "1.0.21"
 OUTPUT = PROJECT / "build" / f"PDF2EPUB-{VERSION}-x86_64.AppImage"
 HOST_LIBRARIES = {
     "ld-linux-x86-64.so.2", "libc.so.6", "libm.so.6", "libmvec.so.1",
@@ -135,8 +135,10 @@ def bundle_python(prefix, origins):
 
 def bundle_dependencies(prefix, origins):
     paths = [prefix / "bin" / name for name in ("bookconvert", "python3", "pdfinfo", "pdftoppm", "pdftohtml", "pdfimages")]
-    if (prefix / "bin" / "jbig2dec").exists():
-        paths.append(prefix / "bin" / "jbig2dec")
+    for name in ("jbig2dec", "tesseract"):
+        path = prefix / "bin" / name
+        if path.is_file():
+            paths.append(path)
     paths.extend((prefix / "lib").rglob("*.so"))
     paths.extend(prefix / "lib" / name for name in INDIRECT_LIBRARIES if (prefix / "lib" / name).exists())
     environment = {key: value for key, value in os.environ.items() if key != "LD_LIBRARY_PATH"}
@@ -180,6 +182,27 @@ def bundle_notices(prefix, origins):
                 shutil.copytree(path, licenses / package, dirs_exist_ok=True)
 
 
+def bundle_ocr(prefix, origins):
+    if not shutil.which("tesseract"):
+        return
+    binary = executable("tesseract")
+    copy(binary, prefix / "bin" / binary.name, origins)
+    destination = prefix / "share" / "tessdata"
+    directories = [PROJECT / ".ocr", Path("/usr/share/tessdata")]
+    if configured := os.environ.get("PDF2EPUB_TESSDATA"):
+        directories.insert(0, Path(configured))
+    for language in ("eng", "rus", "osd"):
+        name = f"{language}.traineddata"
+        for directory in directories:
+            model = directory / name
+            if model.is_file():
+                copy(model, destination / name, origins)
+                break
+    license_file = Path("/usr/share/licenses/spdx/Apache-2.0.txt")
+    if license_file.is_file():
+        copy(license_file, prefix / "share" / "licenses" / "tesseract" / "LICENSE", origins)
+
+
 def stage(appdir, runtime_hash):
     prefix = appdir / "usr"
     origins = []
@@ -199,6 +222,7 @@ def stage(appdir, runtime_hash):
 
     bundle_qt(prefix, origins)
     bundle_python(prefix, origins)
+    bundle_ocr(prefix, origins)
     bundle_dependencies(prefix, origins)
     bundle_notices(prefix, origins)
     glibc = glibc_requirement(prefix)

@@ -1,16 +1,18 @@
 pkgname=bookconvert
-pkgver=1.0.1
+pkgver=1.0.21
 pkgrel=1
 pkgdesc='Desktop PDF to EPUB batch converter'
 arch=('x86_64' 'aarch64')
 license=('MIT')
 options=('!debug' '!lto')
 depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'qt6-wayland' 'python' 'poppler' 'xdg-desktop-portal')
-optdepends=('uv: install the MinerU engine'
-            'python-pillow: image extraction for large PDFs'
+optdepends=('python-pillow: image extraction for large PDFs'
             'python-gobject: image extraction for large PDFs'
             'python-cairo: image extraction for large PDFs'
             'poppler-glib: image extraction for large PDFs'
+            'tesseract: recognize text on scanned pages'
+            'tesseract-data-eng: recognize English text'
+            'tesseract-data-rus: recognize Russian text'
             'jbig2dec: embedded JBIG2 images')
 
 build() {
