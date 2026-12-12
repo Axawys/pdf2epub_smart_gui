@@ -32,7 +32,7 @@ ApplicationWindow {
 
     function startConversion() {
         if (editable && backend.count > 0)
-            backend.convert(overwrite.checked)
+            backend.convert(overwrite.checked, reviewBeforeSave.checked)
     }
 
     function statusLabel(status) {
@@ -40,6 +40,7 @@ ApplicationWindow {
         case "working": return qsTr("Converting")
         case "complete": return qsTr("Saved")
         case "skipped": return qsTr("Already exists")
+        case "review-skipped": return qsTr("Skipped")
         case "failed": return qsTr("Error")
         default: return qsTr("Waiting")
         }
@@ -56,6 +57,7 @@ ApplicationWindow {
         case "assemble": return qsTr("Assembling pages")
         case "package": return qsTr("Packaging EPUB")
         case "toc": return qsTr("Checking the table of contents")
+        case "review": return qsTr("Preparing review")
         case "write": return qsTr("Saving EPUB")
         case "stopping": return qsTr("Stopping")
         }
@@ -81,11 +83,99 @@ ApplicationWindow {
         }
     }
 
-    Shortcut { sequence: "Ctrl+O"; context: Qt.ApplicationShortcut; enabled: window.editable; onActivated: backend.chooseFiles() }
-    Shortcut { sequence: "Ctrl+Shift+O"; context: Qt.ApplicationShortcut; enabled: window.editable; onActivated: backend.chooseOutput() }
-    Shortcut { sequence: "Space"; context: Qt.ApplicationShortcut; enabled: window.editable && !helpDialog.opened && !exitDialog.opened; onActivated: window.startConversion() }
-    Shortcut { sequence: "Q"; context: Qt.ApplicationShortcut; enabled: !backend.picking; onActivated: window.close() }
-    Shortcut { sequence: "?"; context: Qt.ApplicationShortcut; onActivated: helpDialog.open() }
+    Shortcut { sequence: "Ctrl+O"; context: Qt.ApplicationShortcut; enabled: window.editable && !editDialog.opened; onActivated: backend.chooseFiles() }
+    Shortcut { sequence: "Ctrl+Shift+O"; context: Qt.ApplicationShortcut; enabled: window.editable && !editDialog.opened; onActivated: backend.chooseOutput() }
+    Shortcut { sequence: "Space"; context: Qt.ApplicationShortcut; enabled: window.editable && !helpDialog.opened && !exitDialog.opened && !editDialog.opened; onActivated: window.startConversion() }
+    Shortcut { sequence: "Q"; context: Qt.ApplicationShortcut; enabled: !backend.picking && !backend.reviewing && !editDialog.opened; onActivated: window.close() }
+    Shortcut { sequence: "?"; context: Qt.ApplicationShortcut; enabled: !backend.reviewing && !editDialog.opened; onActivated: helpDialog.open() }
+
+    ReviewEditor {
+        parent: Overlay.overlay
+        controller: backend
+        surface: window.surface
+        borderColor: window.borderColor
+        foreground: window.foreground
+        secondary: window.secondary
+        danger: window.danger
+        accent: theme.accent
+        radius: theme.radius
+    }
+
+    Dialog {
+        id: editDialog
+        objectName: "editEpubDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(490, window.width - 30)
+        modal: true
+        title: qsTr("Edit an existing EPUB")
+        closePolicy: Popup.CloseOnEscape
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 10
+            Button {
+                objectName: "pickEditingEpub"
+                text: qsTr("Choose EPUB")
+                enabled: !backend.picking
+                onClicked: backend.chooseReviewEpub()
+            }
+            Label {
+                Layout.fillWidth: true
+                elide: Text.ElideMiddle
+                text: backend.reviewEpub || qsTr("EPUB to edit")
+                textFormat: Text.PlainText
+                ToolTip.visible: epubPathHover.hovered && !!backend.reviewEpub
+                ToolTip.text: backend.reviewEpub
+                HoverHandler { id: epubPathHover }
+            }
+            Button {
+                objectName: "pickEditingPdf"
+                text: qsTr("Choose reference PDF")
+                enabled: !backend.picking
+                onClicked: backend.chooseReviewPdf()
+            }
+            Label {
+                Layout.fillWidth: true
+                elide: Text.ElideMiddle
+                text: backend.reviewPdf || qsTr("Original PDF")
+                textFormat: Text.PlainText
+                ToolTip.visible: pdfPathHover.hovered && !!backend.reviewPdf
+                ToolTip.text: backend.reviewPdf
+                HoverHandler { id: pdfPathHover }
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: window.secondary
+                text: qsTr("The edited copy will be saved in the export folder.")
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: !!backend.problem
+                color: window.danger
+                text: backend.problem
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: qsTr("Cancel")
+                    flat: true
+                    onClicked: editDialog.close()
+                }
+                Button {
+                    objectName: "startEditingEpub"
+                    text: qsTr("Open editor")
+                    highlighted: true
+                    enabled: !backend.picking && !!backend.reviewEpub && !!backend.reviewPdf
+                    onClicked: if (backend.editEpub()) editDialog.close()
+                }
+            }
+        }
+    }
 
     Dialog {
         id: helpDialog
@@ -105,6 +195,7 @@ ApplicationWindow {
         anchors.centerIn: parent
         width: Math.min(440, window.width - 48)
         modal: true
+        z: 2
         title: qsTr("Exit PDF2EPUB?")
         standardButtons: Dialog.Yes | Dialog.No
         onAccepted: {
@@ -129,13 +220,14 @@ ApplicationWindow {
         RowLayout {
             Layout.fillWidth: true
             Layout.preferredHeight: 47
-            spacing: 12
+            spacing: window.compact ? 6 : 12
             Image {
                 source: "qrc:/bookconvert.svg"
                 sourceSize.width: 42
                 sourceSize.height: 42
-                Layout.preferredWidth: 42
-                Layout.preferredHeight: 42
+                Layout.preferredWidth: window.compact ? 34 : 42
+                Layout.preferredHeight: Layout.preferredWidth
+                fillMode: Image.PreserveAspectFit
             }
             Label {
                 text: "PDF2EPUB"
@@ -144,8 +236,18 @@ ApplicationWindow {
                 font.weight: Font.DemiBold
             }
             Item { Layout.fillWidth: true }
+            Button {
+                objectName: "editExistingEpub"
+                text: qsTr("Edit EPUB")
+                flat: true
+                enabled: window.editable
+                leftPadding: window.compact ? 8 : 16
+                rightPadding: leftPadding
+                onClicked: editDialog.open()
+            }
             ToolButton {
                 text: "?"
+                Layout.preferredWidth: window.compact ? 32 : implicitWidth
                 font.pixelSize: 20
                 Accessible.name: qsTr("Keyboard shortcuts")
                 ToolTip.visible: hovered
@@ -429,6 +531,13 @@ ApplicationWindow {
                                     enabled: window.editable
                                     text: qsTr("Replace existing EPUB files")
                                 }
+                                CheckBox {
+                                    id: reviewBeforeSave
+                                    objectName: "reviewBeforeSave"
+                                    Layout.fillWidth: true
+                                    enabled: window.editable
+                                    text: qsTr("Review before saving")
+                                }
                             }
 
                             Rectangle {
@@ -472,10 +581,25 @@ ApplicationWindow {
                                     elide: Text.ElideMiddle
                                     text: backend.running && backend.currentBook.length > 0 ? backend.currentBook :
                                           backend.outcome === "cancelled" ? qsTr("Conversion stopped") :
+                                          backend.outcome === "review-complete" ? (backend.savedReview
+                                              ? qsTr("Edited copy saved") : qsTr("Editor closed")) :
+                                          backend.outcome === "review-failed" ? qsTr("Could not open EPUB") :
                                           backend.outcome.length > 0 ?
                                               qsTr("Saved %1 · skipped %2 · errors %3").arg(localCount(backend.succeeded))
                                                   .arg(localCount(backend.skipped)).arg(localCount(backend.failed)) :
                                               window.stageLabel(backend.stage)
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: !!backend.savedReview
+                                    text: backend.savedReview
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideMiddle
+                                    color: window.secondary
+                                    font.pixelSize: 12
+                                    HoverHandler { id: savedHover }
+                                    ToolTip.visible: savedHover.hovered
+                                    ToolTip.text: backend.savedReview
                                 }
                                 Label {
                                     Layout.fillWidth: true

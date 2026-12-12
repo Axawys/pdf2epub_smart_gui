@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 
-from scan_layout import contains
+from scan_layout import contains, normalized_box
 
 IMAGE_BUDGET = 8_800_000
 
@@ -166,7 +166,7 @@ class NativeImages:
         with self.image.open(buffer) as image:
             return image.convert("RGB")
 
-    def page_figures(self, number, width, height, has_text, assets, excluded=()):
+    def page_figures(self, number, width, height, has_text, assets, excluded=(), crops=None):
         native_page = self.document.get_page(number - 1)
         same_page = self.files.get(number, [])
         if not same_page:
@@ -206,6 +206,8 @@ class NativeImages:
             extension, data = raw
             name = f"image-{number}-{index + 1}{extension}"
             assets[name] = data
+            if crops is not None:
+                crops[name] = (number, normalized_box(box, width, height), False)
             image_width = min(100, max(10, round(item_width / width * 130)))
             output.append((top, f'<figure><img src="{name}" alt="" style="width: {image_width}%"/></figure>'))
         return output

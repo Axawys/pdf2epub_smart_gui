@@ -1,6 +1,6 @@
 pkgname=bookconvert
 pkgver=1.0.22
-pkgrel=1
+pkgrel=25
 pkgdesc='Desktop PDF to EPUB batch converter'
 arch=('x86_64' 'aarch64')
 license=('MIT')

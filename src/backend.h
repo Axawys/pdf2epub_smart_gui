@@ -1,12 +1,14 @@
 #pragma once
 
+#include "filepicker.h"
+
 #include <QAbstractListModel>
 #include <QByteArray>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QUrl>
+#include <QVariantMap>
 
-class FilePicker;
 class QJsonObject;
 
 class Backend final : public QAbstractListModel {
@@ -27,6 +29,13 @@ class Backend final : public QAbstractListModel {
     Q_PROPERTY(QString outcome READ outcome NOTIFY progressChanged)
     Q_PROPERTY(QString problem READ problem NOTIFY progressChanged)
     Q_PROPERTY(bool pending READ pending NOTIFY queueChanged)
+    Q_PROPERTY(bool reviewing READ reviewing NOTIFY reviewChanged)
+    Q_PROPERTY(QVariantMap review READ review NOTIFY reviewChanged)
+    Q_PROPERTY(bool reviewBusy READ reviewBusy NOTIFY reviewBusyChanged)
+    Q_PROPERTY(QString reviewError READ reviewError NOTIFY reviewErrorChanged)
+    Q_PROPERTY(QString reviewEpub READ reviewEpub NOTIFY reviewFilesChanged)
+    Q_PROPERTY(QString reviewPdf READ reviewPdf NOTIFY reviewFilesChanged)
+    Q_PROPERTY(QString savedReview READ savedReview NOTIFY progressChanged)
 
 public:
     explicit Backend(FilePicker *picker, const QString &books, QObject *parent = nullptr);
@@ -52,13 +61,28 @@ public:
     QString outcome() const { return m_outcome; }
     QString problem() const { return m_problem; }
     bool pending() const;
+    bool reviewing() const { return !m_review.isEmpty(); }
+    QVariantMap review() const { return m_review; }
+    bool reviewBusy() const { return m_reviewBusy; }
+    QString reviewError() const { return m_reviewError; }
+    QString reviewEpub() const { return m_reviewEpub; }
+    QString reviewPdf() const { return m_reviewPdf; }
+    QString savedReview() const { return m_savedReview; }
 
     Q_INVOKABLE void chooseFiles();
     Q_INVOKABLE void chooseOutput();
+    Q_INVOKABLE void chooseReviewEpub();
+    Q_INVOKABLE void chooseReviewPdf();
+    Q_INVOKABLE bool editEpub();
     Q_INVOKABLE void addUrls(const QList<QUrl> &urls);
     Q_INVOKABLE void remove(int row);
     Q_INVOKABLE void clear();
-    Q_INVOKABLE void convert(bool overwrite);
+    Q_INVOKABLE void convert(bool overwrite, bool review = false);
+    Q_INVOKABLE void goToReviewPage(int page, const QVariantMap &edits, int pdfPage);
+    Q_INVOKABLE void saveReview(const QVariantMap &edits);
+    Q_INVOKABLE void previewReview(const QVariantMap &edits, int width);
+    Q_INVOKABLE void recognizeReviewArea(const QVariantList &box, const QString &language, const QString &format);
+    Q_INVOKABLE void skipReview();
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void openOutput() const;
 
@@ -67,6 +91,12 @@ signals:
     void outputDirectoryChanged();
     void activityChanged();
     void progressChanged();
+    void reviewChanged();
+    void reviewBusyChanged();
+    void reviewErrorChanged();
+    void reviewTextReady(const QString &text);
+    void reviewPreviewReady(const QString &html);
+    void reviewFilesChanged();
 
 private:
     enum Role { NameRole = Qt::UserRole + 1, PathRole, StatusRole, DetailRole };
@@ -76,7 +106,9 @@ private:
         QString detail;
     };
 
-    void pick(bool directory);
+    void pick(FilePicker::Kind kind);
+    QString converterProgram();
+    void startProcess(const QString &python, const QStringList &arguments);
     void collectOutput();
     void collectErrors();
     void handleEvent(const QJsonObject &event);
@@ -85,6 +117,10 @@ private:
     void setStatus(int row, const QString &status, const QString &detail = {});
     void reportProblem(const QString &problem);
     void resetProgress();
+    void sendReviewAction(QJsonObject action);
+    void setReviewBusy(bool busy);
+    void setReviewError(const QString &error);
+    void resetReview();
 
     FilePicker *m_picker;
     QString m_books;
@@ -98,7 +134,13 @@ private:
     bool m_running = false;
     bool m_picking = false;
     bool m_cancelled = false;
+    bool m_reviewBusy = false;
+    bool m_editingEpub = false;
+    FilePicker::Kind m_pickKind = FilePicker::PdfFiles;
     int m_current = 0, m_total = 0;
     int m_succeeded = 0, m_skipped = 0, m_failed = 0;
     QString m_stage, m_currentBook, m_outcome, m_problem;
+    QVariantMap m_review;
+    QString m_reviewError;
+    QString m_reviewEpub, m_reviewPdf, m_savedReview;
 };

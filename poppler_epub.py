@@ -22,9 +22,13 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 from epub_toc import CONTENTS, LEADER, STYLE as CONTENTS_STYLE, normalized, page_label
 from poppler_images import NativeImages, compact_images
-from scan_layout import CAPTION, LISTING, area, captioned_picture_boxes, contains, listing_bands, overlap
+from scan_layout import (CAPTION, LISTING, PDF_CROP_ATTRIBUTE, area, captioned_picture_boxes, contains,
+                         listing_bands, normalized_box, overlap, stored_crop)
 from scan_ocr import (CYRILLIC, SECTION_TITLE, bbox, find_engine, listing_ocr, lookalike_key, recognize_crop,
                       recover_pages, word_confidence, words_in)
+
+
+DEFINITION_STYLE = "border: .24em double currentColor; margin: .85em 0; padding: .6em .8em; break-inside: avoid"
 
 
 CSS = """
@@ -36,7 +40,7 @@ pre {font-size: .88em; white-space: pre-wrap; overflow-wrap: break-word;}
 code {font-family: monospace;}
 figure {margin: .85em 0; text-align: center; break-inside: avoid;}
 img {max-width: 100%; height: auto;}
-.definition {border: .24em double currentColor; margin: .85em 0; padding: .6em .8em; break-inside: avoid;}
+""" + f".definition {{{DEFINITION_STYLE};}}" + """
 .definition p:first-child {margin-top: 0;}
 .definition p:last-child {margin-bottom: 0;}
 .cover img, .title-page img {max-height: 94vh;}
@@ -533,7 +537,7 @@ def has_fragmented_title(page, rows, image_boxes):
     return fragments >= 2
 
 
-def page_images(source, index, page, work, assets, excluded=()):
+def page_images(source, index, page, work, assets, excluded=(), crops=None):
     result = []
     page_width = coordinate(page, "width")
     for number, group in enumerate(image_groups(page, excluded), 1):
@@ -553,12 +557,17 @@ def page_images(source, index, page, work, assets, excluded=()):
                     "-y", str(max(0, round(top * 2))), "-W", str(max(1, round(width * 2))),
                     "-H", str(max(1, round(height * 2)))]
             assets[asset] = snapshot(source, index, work / asset, args)
+        if crops is not None:
+            left, y0, right, y1 = element_box(first)
+            if len(group) > 1:
+                y1 = element_box(group[-1])[3]
+            crops[asset] = (index, normalized_box((left, y0, right, y1), page_width, coordinate(page, "height")), False)
         percent = min(100, max(10, round(width / page_width * 130)))
         result.append((top, f'<figure><img src="{asset}" alt="" style="width: {percent}%"/></figure>'))
     return result
 
 
-def compose_captioned_figures(source, index, page, rows, work, assets, native, picture=None):
+def compose_captioned_figures(source, index, page, rows, work, assets, native, picture=None, crops=None):
     captions = []
     caption_noise = set()
     for row in rows:
@@ -607,6 +616,8 @@ def compose_captioned_figures(source, index, page, rows, work, assets, native, p
         data = BytesIO()
         picture.crop(box).save(data, "JPEG", quality=88, optimize=True)
         assets[name] = data.getvalue()
+        if crops is not None:
+            crops[name] = (index, normalized_box(box, *picture.size), True)
         percent = min(100, max(10, round((right - left) / picture.width * 130)))
         images.append((top / sy, f'<figure><img src="{name}" alt="" style="width: {percent}%"/></figure>'))
 
@@ -848,7 +859,7 @@ def reread_python(source, index, work, engine, bounds, original):
     return result if python_syntax("\n".join(result)) else original
 
 
-def compose_listings(source, index, page, picture, rows, image_boxes, figures, work, engine, assets=None):
+def compose_listings(source, index, page, picture, rows, image_boxes, figures, work, engine, assets=None, crops=None):
     width, height = coordinate(page, "width"), coordinate(page, "height")
     sx, sy = picture.width / width, picture.height / height
     gray = picture.convert("L")
@@ -948,6 +959,8 @@ def compose_listings(source, index, page, picture, rows, image_boxes, figures, w
                     picture.crop(crop).save(image, "JPEG", quality=91, optimize=True)
                     name = f"code-{index}-{len(blocks)}.jpg"
                     assets[name] = image.getvalue()
+                    if crops is not None:
+                        crops[name] = (index, normalized_box(crop, *picture.size), True)
                     blocks.append((t, f'<figure class="code-image"><img src="{name}" alt="{escape(label)}"/></figure>'))
                     regions.append((l, top, r, b))
                     consumed.update(i for i, row in enumerate(rows) if t <= row.top <= b and row.monospace)
@@ -1236,7 +1249,23 @@ def extract_xml(source, destination, native, report, page_count):
                 raise subprocess.CalledProcessError(process.returncode, args)
 
 
-def convert(source, title, author, language, report=None, page_count=0, books=None):
+def scan_crops(result, page, number, work, native, crops):
+    if not result.crops:
+        return
+    if native:
+        box = max(native.image_boxes(number), key=area, default=None)
+    else:
+        box = next((element_box(el) for el in page.findall("image")
+                    if (work / el.get("src")).resolve() == result.source_image), None)
+    width, height = coordinate(page, "width"), coordinate(page, "height")
+    left, top, right, bottom = normalized_box(box, width, height) if box else (0, 0, 1, 1)
+    for name, (x0, y0, x1, y1) in result.crops.items():
+        crops[name] = (number, (left + x0 * (right - left), top + y0 * (bottom - top),
+                                left + x1 * (right - left), top + y1 * (bottom - top)), False)
+
+
+def convert(source, title, author, language, report=None, page_count=0, books=None, review=None):
+    crops = {}
     with TemporaryDirectory(prefix="pdf-to-epub-") as directory, ThreadPoolExecutor(max_workers=2) as text_workers:
         work = Path(directory).resolve()
         extracted = work / "book.xml"
@@ -1337,6 +1366,7 @@ def convert(source, title, author, language, report=None, page_count=0, books=No
         assets = {}
         if cover:
             assets["cover.jpg"] = snapshot(source, 1, work / "cover.jpg", ["-cropbox", "-scale-to", "1100", "-jpeg"])
+            crops["cover.jpg"] = (1, (0, 0, 1, 1), True)
             if all(entry.page != 1 for entry in outline):
                 outline.insert(0, Bookmark("Обложка" if lang == "ru" else "Cover", 1))
         sections = {}
@@ -1369,6 +1399,7 @@ def convert(source, title, author, language, report=None, page_count=0, books=No
                     name = f"title-page-{number}.jpg"
                     assets[name] = snapshot(source, number, work / name,
                                             ["-cropbox", "-scale-to", "1600", "-jpeg", "-jpegopt", "quality=90"])
+                    crops[name] = (number, (0, 0, 1, 1), True)
                     body.append(f'<span id="page-{number}" epub:type="pagebreak" aria-label="{number}"/>'
                                 f'<figure class="title-page"><img src="{name}" alt="{escape(title)}"/></figure>')
                     for entry in assigned[number]:
@@ -1376,6 +1407,7 @@ def convert(source, title, author, language, report=None, page_count=0, books=No
                     continue
                 page = pages[number - 1]
                 if number in scanned:
+                    scan_crops(scanned[number], page, number, work, native, crops)
                     body.append(scanned[number].render(number, assigned[number], assets))
                     continue
                 rows = clean_rows[number - 1]
@@ -1386,16 +1418,17 @@ def convert(source, title, author, language, report=None, page_count=0, books=No
                 inspect = any(area(box) >= width * height * 0.8 or is_listing_strip(box, width, height)
                               for box in boxes)
                 picture = page_picture(source, number, work, native) if inspect else None
-                rows, images, regions = compose_captioned_figures(source, number, page, rows, work, assets, native, picture)
+                rows, images, regions = compose_captioned_figures(
+                    source, number, page, rows, work, assets, native, picture, crops)
                 if picture is not None:
                     rows, listings, banners = compose_listings(
-                        source, number, page, picture, rows, boxes, regions, listing_work, listing_engine, assets)
+                        source, number, page, picture, rows, boxes, regions, listing_work, listing_engine, assets, crops)
                     images.extend(listings)
                     regions.extend(banners)
                 if native:
-                    images.extend(native.page_figures(number, width, height, text_size >= 160, assets, regions))
+                    images.extend(native.page_figures(number, width, height, text_size >= 160, assets, regions, crops))
                 else:
-                    images.extend(page_images(source, number, page, work, assets, regions))
+                    images.extend(page_images(source, number, page, work, assets, regions, crops))
                 if picture is not None and lang == "ru" and any(area(box) >= width * height * 0.8 for box in boxes):
                     if len(pending) == 4:
                         index, future = pending.popleft()
@@ -1416,7 +1449,16 @@ def convert(source, title, author, language, report=None, page_count=0, books=No
             sections[file] = sections[file].replace("<!--printed-contents-->",
                                                     render_printed_contents(heading, printed_entries, location, offset))
     assets, aliases = compact_images(assets, report)
-    sections = {name: re.sub(r'(?<=src=")[^"]+', lambda match: aliases.get(match[0], match[0]), markup)
+    if review is not None:
+        review.update({name: [crops.get(match[1]) for match in re.finditer(r'<img\b[^>]*\bsrc="([^"]+)"', markup)]
+                       for name, markup in sections.items()})
+    def image_source(match):
+        prefix, name = match.groups()
+        position = crops.get(name)
+        attributes = f' {PDF_CROP_ATTRIBUTE}="{stored_crop(*position)}"' if position else ""
+        return f'{prefix}{aliases.get(name, name)}"{attributes}'
+
+    sections = {name: re.sub(r'(<img\b[^>]*\bsrc=")([^"]+)"', image_source, markup)
                 for name, markup in sections.items()}
     if report:
         report("package", len(pages), len(pages))

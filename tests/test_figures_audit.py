@@ -5,10 +5,24 @@ from xml.etree import ElementTree as ET
 from PIL import Image, ImageDraw
 
 from poppler_epub import Row, compose_captioned_figures
-from scan_layout import captioned_picture_boxes
+from scan_layout import captioned_picture_boxes, classify_regions
 
 
 class CaptionedFigureAuditTests(TestCase):
+    def test_vertical_screenshots_with_aligned_borders_stay_separate(self):
+        image = Image.new("L", (800, 1000), 255)
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((240, 150, 560, 390), outline=0, width=3)
+        draw.rectangle((240, 460, 560, 700), outline=0, width=3)
+        captions = [((260, 402, 535, 414), "Рис. 1. Первый экран"),
+                    ((250, 713, 540, 728), "Рис. 2. Второй экран")]
+
+        _, figures = classify_regions(image, captions, [])
+        self.assertEqual(len(figures), 2)
+        self.assertLess(figures[0][3], captions[0][0][1])
+        self.assertGreater(figures[1][1], captions[0][0][3])
+        self.assertLess(figures[1][3], captions[1][0][1])
+
     def test_pale_area_connects_parts_of_a_captioned_figure(self):
         image = Image.new("L", (800, 1000), 255)
         draw = ImageDraw.Draw(image)

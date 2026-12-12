@@ -34,6 +34,7 @@ int convertFromTerminal(int argc, char **argv)
     environment.insert("BOOKCONVERT_HOME", booksDirectory());
     process.setProcessEnvironment(environment);
     process.setProcessChannelMode(QProcess::ForwardedChannels);
+    process.setInputChannelMode(QProcess::ForwardedInputChannel);
     const auto arguments = app.arguments().value(1) == "--help" ? QStringList{"--help"} : app.arguments().mid(2);
     process.start(python, QStringList{"-B", worker} + arguments);
     if (!process.waitForStarted() || !process.waitForFinished(-1))

@@ -6,6 +6,7 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcessEnvironment>
@@ -18,21 +19,37 @@ Backend::Backend(FilePicker *picker, const QString &books, QObject *parent)
     : QAbstractListModel(parent), m_picker(picker), m_books(books),
       m_output(exportDirectory(books)), m_worker(extractWorker(m_workerDirectory))
 {
-    connect(m_picker, &FilePicker::selected, this, [this](bool directory, const QList<QUrl> &urls) {
+    connect(m_picker, &FilePicker::selected, this, [this](const QList<QUrl> &urls) {
         m_picking = false;
         emit activityChanged();
-        if (!directory) {
+        if (m_pickKind == FilePicker::PdfFiles) {
             addUrls(urls);
             return;
         }
-        if (!urls.isEmpty() && urls.first().isLocalFile() && QFileInfo(urls.first().toLocalFile()).isDir()) {
-            m_output = QFileInfo(urls.first().toLocalFile()).absoluteFilePath();
-            m_problem.clear();
-            emit outputDirectoryChanged();
-            emit progressChanged();
-        } else {
-            reportProblem(tr("Choose a local export folder."));
+        const auto url = urls.value(0);
+        const QFileInfo info(url.toLocalFile());
+        const bool local = url.isLocalFile() && url.host().isEmpty();
+        if (m_pickKind == FilePicker::Folder) {
+            if (local && info.isDir()) {
+                m_output = info.absoluteFilePath();
+                m_problem.clear();
+                emit outputDirectoryChanged();
+                emit progressChanged();
+            } else {
+                reportProblem(tr("Choose a local export folder."));
+            }
+            return;
         }
+        const bool epub = m_pickKind == FilePicker::ReviewEpub;
+        if (!local || !info.isFile() || !info.isReadable() ||
+            info.suffix().compare(epub ? "epub" : "pdf", Qt::CaseInsensitive) != 0) {
+            reportProblem(epub ? tr("Choose a readable EPUB file.") : tr("Choose a readable reference PDF."));
+            return;
+        }
+        (epub ? m_reviewEpub : m_reviewPdf) = info.canonicalFilePath();
+        m_problem.clear();
+        emit progressChanged();
+        emit reviewFilesChanged();
     });
     connect(m_picker, &FilePicker::failed, this, [this](const QString &message) {
         m_picking = false;
@@ -125,23 +142,47 @@ bool Backend::pending() const
 
 void Backend::chooseFiles()
 {
-    pick(false);
+    pick(FilePicker::PdfFiles);
 }
 
 void Backend::chooseOutput()
 {
-    pick(true);
+    pick(FilePicker::Folder);
 }
 
-void Backend::pick(bool directory)
+void Backend::chooseReviewEpub()
+{
+    pick(FilePicker::ReviewEpub);
+}
+
+void Backend::chooseReviewPdf()
+{
+    pick(FilePicker::ReviewPdf);
+}
+
+void Backend::pick(FilePicker::Kind kind)
 {
     if (m_running || m_picking)
         return;
     m_picking = true;
+    m_pickKind = kind;
     emit activityChanged();
     const auto pdf = QDir(m_books).filePath("PDF");
-    const auto initial = directory ? m_output : QDir(pdf).exists() ? pdf : m_output;
-    m_picker->open(directory, directory ? tr("Choose export folder") : tr("Choose PDF files"), initial);
+    const auto pdfFolder = QDir(pdf).exists() ? pdf : m_output;
+    switch (kind) {
+    case FilePicker::Folder:
+        m_picker->open(kind, tr("Choose export folder"), m_output);
+        break;
+    case FilePicker::ReviewEpub:
+        m_picker->open(kind, tr("Choose an EPUB to edit"), m_reviewEpub.isEmpty() ? m_output : QFileInfo(m_reviewEpub).path());
+        break;
+    case FilePicker::ReviewPdf:
+        m_picker->open(kind, tr("Choose the reference PDF"), m_reviewPdf.isEmpty() ? pdfFolder : QFileInfo(m_reviewPdf).path());
+        break;
+    case FilePicker::PdfFiles:
+        m_picker->open(kind, tr("Choose PDF files"), pdfFolder);
+        break;
+    }
 }
 
 void Backend::addUrls(const QList<QUrl> &urls)
@@ -202,33 +243,61 @@ void Backend::clear()
     emit progressChanged();
 }
 
-void Backend::convert(bool overwrite)
+void Backend::convert(bool overwrite, bool review)
 {
     if (m_running || m_picking || m_files.isEmpty())
         return;
-    const QFileInfo output(m_output);
-    if (!output.isDir() || !output.isWritable()) {
-        reportProblem(tr("Choose a writable export folder."));
+    const auto python = converterProgram();
+    if (python.isEmpty())
         return;
-    }
-    const auto python = QStandardPaths::findExecutable("python3");
-    if (python.isEmpty() || m_worker.isEmpty()) {
-        reportProblem(tr("Python 3 or the conversion scripts are unavailable."));
-        return;
-    }
 
-    resetProgress();
-    m_buffer.clear();
-    m_errors.clear();
-    m_cancelled = false;
     QStringList arguments{"-B", m_worker, "--json", "--output-dir", m_output};
     if (overwrite)
         arguments.append("--overwrite");
+    if (review)
+        arguments.append("--review");
     arguments.append("--");
     for (int row = 0; row < m_files.size(); ++row) {
         setStatus(row, "queued");
         arguments.append(m_files.at(row).path);
     }
+    startProcess(python, arguments);
+}
+
+bool Backend::editEpub()
+{
+    if (m_running || m_picking || m_reviewEpub.isEmpty() || m_reviewPdf.isEmpty())
+        return false;
+    const auto python = converterProgram();
+    if (python.isEmpty())
+        return false;
+    m_editingEpub = true;
+    startProcess(python, {"-B", m_worker, "--json", "--output-dir", m_output,
+                          "--edit-epub", m_reviewEpub, "--", m_reviewPdf});
+    return true;
+}
+
+QString Backend::converterProgram()
+{
+    const QFileInfo output(m_output);
+    if (!output.isDir() || !output.isWritable()) {
+        reportProblem(tr("Choose a writable export folder."));
+        return {};
+    }
+    const auto python = QStandardPaths::findExecutable("python3");
+    if (python.isEmpty() || m_worker.isEmpty()) {
+        reportProblem(tr("Python 3 or the conversion scripts are unavailable."));
+        return {};
+    }
+    return python;
+}
+
+void Backend::startProcess(const QString &python, const QStringList &arguments)
+{
+    resetProgress();
+    m_buffer.clear();
+    m_errors.clear();
+    m_cancelled = false;
     auto environment = QProcessEnvironment::systemEnvironment();
     environment.insert("BOOKCONVERT_HOME", m_books);
     m_process.setProcessEnvironment(environment);
@@ -240,6 +309,60 @@ void Backend::convert(bool overwrite)
     m_process.start(python, arguments);
 }
 
+void Backend::goToReviewPage(int page, const QVariantMap &edits, int pdfPage)
+{
+    if (page < 1 || page > m_review.value("pages").toInt() || pdfPage < 0 ||
+        pdfPage > m_review.value("pdfPages").toInt())
+        return;
+    if (page == m_review.value("page").toInt() && (pdfPage == 0 || pdfPage == m_review.value("pdfPage").toInt()))
+        return;
+    auto action = QJsonObject::fromVariantMap(edits);
+    action.insert("action", "page");
+    action.insert("nextPage", page);
+    action.insert("pdfPage", pdfPage);
+    sendReviewAction(action);
+}
+
+void Backend::saveReview(const QVariantMap &edits)
+{
+    auto action = QJsonObject::fromVariantMap(edits);
+    action.insert("action", "save");
+    sendReviewAction(action);
+}
+
+void Backend::previewReview(const QVariantMap &edits, int width)
+{
+    auto action = QJsonObject::fromVariantMap(edits);
+    action.insert("action", "preview");
+    action.insert("width", width);
+    sendReviewAction(action);
+}
+
+void Backend::recognizeReviewArea(const QVariantList &box, const QString &language, const QString &format)
+{
+    sendReviewAction({{"action", "ocr"}, {"box", QJsonArray::fromVariantList(box)},
+                      {"language", language}, {"format", format}});
+}
+
+void Backend::skipReview()
+{
+    sendReviewAction({{"action", "skip"}});
+}
+
+void Backend::sendReviewAction(QJsonObject action)
+{
+    if (!reviewing() || m_reviewBusy || m_cancelled || m_process.state() != QProcess::Running)
+        return;
+    action.insert("page", m_review.value("page").toInt());
+    const auto request = QJsonDocument(action).toJson(QJsonDocument::Compact) + '\n';
+    if (m_process.write(request) != request.size()) {
+        setReviewError(m_process.errorString());
+        return;
+    }
+    setReviewError({});
+    setReviewBusy(true);
+}
+
 void Backend::cancel()
 {
     if (!m_running || m_cancelled)
@@ -247,6 +370,7 @@ void Backend::cancel()
     m_cancelled = true;
     m_stage = "stopping";
     m_total = 0;
+    resetReview();
     emit progressChanged();
     if (m_process.state() == QProcess::Running)
         stopProcess();
@@ -303,8 +427,10 @@ void Backend::handleEvent(const QJsonObject &event)
         return file.path == source;
     });
     const auto row = int(found - m_files.cbegin());
-    if (type == "started" && found != m_files.cend()) {
-        setStatus(row, "working");
+    const bool edit = m_editingEpub && source == m_reviewEpub;
+    if (type == "started" && (edit || found != m_files.cend())) {
+        if (!edit)
+            setStatus(row, "working");
         m_currentBook = QFileInfo(source).fileName();
         m_stage = "start";
         m_current = m_total = 0;
@@ -312,15 +438,50 @@ void Backend::handleEvent(const QJsonObject &event)
         m_stage = event.value("stage").toString();
         m_current = event.value("current").toInt();
         m_total = event.value("total").toInt();
+    } else if (type == "review" && !m_cancelled && (edit || (found != m_files.cend() && found->status == "working"))) {
+        m_review = event.toVariantMap();
+        const auto preview = event.value("preview").toString();
+        m_review.insert("preview", preview.isEmpty() ? QUrl() : QUrl::fromLocalFile(preview));
+        auto figures = m_review.value("figures").toList();
+        for (auto &value : figures) {
+            auto figure = value.toMap();
+            for (const auto &key : {QStringLiteral("thumbnail"), QStringLiteral("cropThumbnail")}) {
+                const auto thumbnail = figure.value(key).toString();
+                figure.insert(key, thumbnail.isEmpty() ? QUrl() : QUrl::fromLocalFile(thumbnail));
+            }
+            value = figure;
+        }
+        m_review.insert("figures", figures);
+        m_stage = "review";
+        setReviewError({});
+        emit reviewChanged();
+        setReviewBusy(false);
+    } else if (type == "review-text" && reviewing() && source == m_review.value("source").toString()) {
+        m_stage = "review";
+        setReviewBusy(false);
+        emit reviewTextReady(event.value("text").toString());
+    } else if (type == "review-preview" && reviewing() && source == m_review.value("source").toString()) {
+        setReviewBusy(false);
+        emit reviewPreviewReady(event.value("html").toString());
+    } else if (type == "review-error" && reviewing() && source == m_review.value("source").toString()) {
+        m_stage = "review";
+        setReviewError(event.value("detail").toString());
+        setReviewBusy(false);
+    } else if (type == "result" && edit) {
+        m_savedReview = event.value("output").toString();
+        m_problem = event.value("detail").toString();
+        resetReview();
     } else if (type == "result" && found != m_files.cend()) {
         const auto status = event.value("status").toString();
         if (status == "complete")
             ++m_succeeded;
-        else if (status == "skipped")
+        else if (status == "skipped" || status == "review-skipped")
             ++m_skipped;
         else if (status == "failed")
             ++m_failed;
         setStatus(row, status, event.value("detail").toString());
+        if (source == m_review.value("source").toString())
+            resetReview();
     }
     emit progressChanged();
 }
@@ -330,7 +491,15 @@ void Backend::finish(int exitCode)
     if (!m_running)
         return;
     m_running = false;
-    if (m_cancelled) {
+    resetReview();
+    if (m_editingEpub) {
+        m_editingEpub = false;
+        m_outcome = m_cancelled ? "cancelled" : exitCode == 0 ? "review-complete" : "review-failed";
+        if (exitCode != 0 && !m_cancelled && m_problem.isEmpty()) {
+            const auto errors = QString::fromUtf8(m_errors).trimmed();
+            m_problem = errors.isEmpty() ? tr("The conversion ended unexpectedly.") : errors.right(650);
+        }
+    } else if (m_cancelled) {
         m_outcome = "cancelled";
         for (int i = 0; i < m_files.size(); ++i)
             if (m_files.at(i).status == "working")
@@ -381,4 +550,31 @@ void Backend::resetProgress()
     m_currentBook.clear();
     m_outcome.clear();
     m_problem.clear();
+    m_savedReview.clear();
+}
+
+void Backend::setReviewBusy(bool busy)
+{
+    if (m_reviewBusy == busy)
+        return;
+    m_reviewBusy = busy;
+    emit reviewBusyChanged();
+}
+
+void Backend::setReviewError(const QString &error)
+{
+    if (m_reviewError == error)
+        return;
+    m_reviewError = error;
+    emit reviewErrorChanged();
+}
+
+void Backend::resetReview()
+{
+    if (reviewing()) {
+        m_review.clear();
+        emit reviewChanged();
+    }
+    setReviewBusy(false);
+    setReviewError({});
 }

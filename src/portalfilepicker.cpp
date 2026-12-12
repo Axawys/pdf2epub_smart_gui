@@ -80,7 +80,7 @@ void PortalFilePicker::disconnectResponse()
     m_path.clear();
 }
 
-void PortalFilePicker::open(bool directory, const QString &title, const QString &initialFolder)
+void PortalFilePicker::open(Kind kind, const QString &title, const QString &initialFolder)
 {
     const auto bus = QDBusConnection::sessionBus();
     if (!bus.isConnected()) {
@@ -88,7 +88,6 @@ void PortalFilePicker::open(bool directory, const QString &title, const QString 
         return;
     }
     disconnectResponse();
-    m_directory = directory;
     const auto generation = ++m_generation;
     auto sender = bus.baseService().mid(1);
     sender.replace('.', '_');
@@ -101,14 +100,16 @@ void PortalFilePicker::open(bool directory, const QString &title, const QString 
 
     auto folder = QFile::encodeName(initialFolder);
     folder.append('\0');
-    QVariantMap options{{"handle_token", token}, {"modal", true}, {"multiple", !directory},
-                        {"directory", directory}, {"current_folder", folder}};
-    if (!directory) {
+    QVariantMap options{{"handle_token", token}, {"modal", true}, {"multiple", kind == PdfFiles},
+                        {"directory", kind == Folder}, {"current_folder", folder}};
+    if (kind != Folder) {
         qDBusRegisterMetaType<Rule>();
         qDBusRegisterMetaType<QList<Rule>>();
         qDBusRegisterMetaType<Filter>();
         qDBusRegisterMetaType<QList<Filter>>();
-        const QList<Filter> filters{{tr("PDF documents"), {{1, "application/pdf"}, {0, "*.[pP][dD][fF]"}}}};
+        const QList<Filter> filters{kind == ReviewEpub
+            ? Filter{tr("EPUB books"), {{1, "application/epub+zip"}, {0, "*.[eE][pP][uU][bB]"}}}
+            : Filter{tr("PDF documents"), {{1, "application/pdf"}, {0, "*.[pP][dD][fF]"}}}};
         options.insert("filters", QVariant::fromValue(filters));
     }
 
@@ -151,5 +152,5 @@ void PortalFilePicker::response(uint result, const QVariantMap &data)
     QList<QUrl> urls;
     for (const auto &value : data.value("uris").toStringList())
         urls.append(QUrl(value));
-    emit selected(m_directory, urls);
+    emit selected(urls);
 }

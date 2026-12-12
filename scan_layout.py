@@ -7,10 +7,22 @@ CAPTION = re.compile(r"^(?:рис(?:унок)?[._]?|fig(?:ure)?[._]?)\s*\d+(?:[.
 LISTING = re.compile(r"^(?:листинг|listing)\s+\d+(?:[.,]\s*\d+)*(?=[.:\s]|$)", re.IGNORECASE)
 INK_RUN = re.compile(rb"\xff+")
 PROSE_WORD = re.compile(r"[^\W\d_]{2,}")
+PDF_CROP_ATTRIBUTE = "data-pdf2epub-crop"
+
+
+def stored_crop(page, box, from_cropbox=False):
+    return " ".join((str(page), "crop" if from_cropbox else "media", *(f"{value:.8f}" for value in box)))
 
 
 def area(box):
     return (box[2] - box[0]) * (box[3] - box[1])
+
+
+def normalized_box(box, width, height):
+    left, top, right, bottom = box
+    left, right = sorted((left / width, right / width))
+    top, bottom = sorted((top / height, bottom / height))
+    return left, top, right, bottom
 
 
 def overlap(first, second):
@@ -463,6 +475,7 @@ def classify_regions(image, lines, photos):
                 definitions.append(box)
 
     illustrations = []
+    used_captions = []
     gray = None
     small_frames = None
     captions = sorted((box for box, label in lines if CAPTION.match(label)), key=lambda box: box[1])
@@ -472,6 +485,9 @@ def classify_regions(image, lines, photos):
             if 0 <= caption[1] - box[3] <= image.height * 0.03
             and min(caption[2], box[2]) > max(caption[0], box[0])
             and not any(overlap(box, definition) >= area(box) * 0.5 for definition in definitions)
+            and not any(overlap(box, earlier) for earlier in used_captions)
+            and not any(overlap(box, previous) >= min(area(box), area(previous)) * 0.9
+                        for previous in illustrations)
         ]
         if options:
             bottom = max(box[3] for box in options)
@@ -492,6 +508,7 @@ def classify_regions(image, lines, photos):
                 continue
         if not any(overlap(box, previous) >= area(box) * 0.9 for previous in illustrations):
             illustrations.append(box)
+            used_captions.append(caption)
 
     claimed = definitions + illustrations
     illustrations.extend(box for box in photos if not any(overlap(box, region) >= area(box) * 0.5 for region in claimed))

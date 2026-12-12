@@ -1,12 +1,14 @@
 <RCC>
   <qresource prefix="/">
     <file>Main.qml</file>
+    <file>ReviewEditor.qml</file>
     <file alias="bookconvert.svg">../pkgbuild/bookconvert.svg</file>
     <file>i18n/ru.json</file>
   </qresource>
   <qresource prefix="/worker">
     <file alias="pdf_to_epub.py">../pdf_to_epub.py</file>
     <file alias="epub_toc.py">../epub_toc.py</file>
+    <file alias="epub_review.py">../epub_review.py</file>
     <file alias="poppler_epub.py">../poppler_epub.py</file>
     <file alias="poppler_images.py">../poppler_images.py</file>
     <file alias="scan_ocr.py">../scan_ocr.py</file>

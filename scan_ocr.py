@@ -378,6 +378,8 @@ class ScanPage:
     contents_rows: list = field(default_factory=list)
     has_leaders: bool = False
     centered: bool = False
+    crops: dict = field(default_factory=dict)
+    source_image: Path | None = None
 
     def render(self, number, bookmarks, assets):
         assets.update(self.assets)
@@ -540,16 +542,20 @@ def parse_scan(root, image, number, has_leaders=False):
     figures.extend(box for box in tables if not any(contains(region, box) for region in definitions + figures))
     figures.extend(unrecognized_figures(image, text_boxes + figures + definitions))
     assets = {}
+    crops = {}
     for left, top, right, bottom in figures:
         pad = 8
-        crop = image.crop((max(0, left - pad), max(0, top - pad), min(width, right + pad), min(height, bottom + pad)))
+        box = (max(0, left - pad), max(0, top - pad), min(width, right + pad), min(height, bottom + pad))
+        crop = image.crop(box)
         buffer = BytesIO()
         crop.save(buffer, "JPEG", quality=83, optimize=True)
         name = f"ocr-{number}-{len(assets) + 1}.jpg"
         assets[name] = buffer.getvalue()
+        crops[name] = (box[0] / width, box[1] / height, box[2] / width, box[3] / height)
         records.append((top, "photo", name))
     printed = Counter(page_labels).most_common(1)[0][0] if page_labels else None
-    return ScanPage(sorted(records, key=lambda record: record[0]), assets, printed, contents_rows, has_leaders)
+    return ScanPage(sorted(records, key=lambda record: record[0]), assets, printed, contents_rows, has_leaders,
+                    crops=crops)
 
 
 def run_ocr(command, image_data):
@@ -777,7 +783,9 @@ def recover_pages(candidates, books, language, page_count, work, known_terms, co
         for index, future in enumerate(as_completed(pending), 1):
             result = future.result()
             if result is not None:
-                pages[pending[future]] = result
+                page = pending[future]
+                result.source_image = scans[page]
+                pages[page] = result
             if report:
                 report("ocr", index, len(scans))
     if sparse_book and len(pages) < len(scans) * 0.5:
